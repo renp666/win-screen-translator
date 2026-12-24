@@ -23,6 +23,30 @@ fn default_follow_capy() -> bool {
     true
 }
 
+fn default_follow_apps() -> Vec<String> {
+    [
+        "Capy.exe",
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "arc.exe",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+fn default_ocr_language() -> String {
+    "auto".to_string()
+}
+
+fn default_mt_provider() -> String {
+    "auto".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     pub hotkey: String,
@@ -37,6 +61,16 @@ pub struct Config {
     pub button_font_px: i32,
     #[serde(default = "default_follow_capy")]
     pub follow_capy: bool,
+    #[serde(default = "default_follow_apps")]
+    pub follow_apps: Vec<String>,
+    #[serde(default)]
+    pub exclude_apps: Vec<String>,
+    #[serde(default = "default_ocr_language")]
+    pub ocr_language: String,
+    #[serde(default = "default_mt_provider")]
+    pub mt_provider: String,
+    #[serde(default = "default_true")]
+    pub show_button: bool,
 }
 
 impl Default for Config {
@@ -49,6 +83,11 @@ impl Default for Config {
             font_extra_px: default_font_extra_px(),
             button_font_px: default_button_font_px(),
             follow_capy: default_follow_capy(),
+            follow_apps: default_follow_apps(),
+            exclude_apps: Vec::new(),
+            ocr_language: default_ocr_language(),
+            mt_provider: default_mt_provider(),
+            show_button: true,
         }
     }
 }
@@ -87,6 +126,12 @@ pub fn save_config(cfg: &Config) {
 pub fn set_follow_capy(on: bool) {
     let mut cfg = load_config();
     cfg.follow_capy = on;
+    save_config(&cfg);
+}
+
+pub fn set_show_button(on: bool) {
+    let mut cfg = load_config();
+    cfg.show_button = on;
     save_config(&cfg);
 }
 

@@ -64,8 +64,10 @@ struct App {
     edit_rects: Vec<(i32, i32, i32, i32)>,
     font_extra_px: i32,
     follow_capy: bool,
-    capy_running: bool,
-    last_capy_check: Option<Instant>,
+    follow_apps: Vec<String>,
+    show_button: bool,
+    target_running: bool,
+    last_target_check: Option<Instant>,
     tray_tip_base: String,
 }
 
@@ -80,7 +82,8 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     util::log_line(&format!(
-        "capy-zh-overlay {} starting (dict entries: {})",
+        "{} {} starting (dict entries: {})",
+        util::APP_SLUG,
         env!("CARGO_PKG_VERSION"),
         dict::entry_count()
     ));
@@ -98,7 +101,7 @@ fn main() {
                 let quit_note = if quit.is_empty() { "（未设置）".to_string() } else { quit };
                 show_message(
                     &format!(
-                        "Capy 中文浮层已在后台运行。\n\n• 点击屏幕上的常驻浮窗按钮「自动翻译 关/开」可开启或关闭自动翻译\n• 按 {hotkey} 手动翻译/隐藏（自动翻译开启时会先关闭自动翻译）\n• 左键单击托盘图标同热键；右键托盘图标可打开配置或退出\n• 按 {quit_note} 退出\n\n快捷键可在 {} 中修改。",
+                        "Windows 屏幕翻译已在后台运行。\n\n• 点击屏幕上的常驻浮窗按钮「自动翻译 关/开」可开启或关闭自动翻译\n• 按 {hotkey} 手动翻译/隐藏（自动翻译开启时会先关闭自动翻译）\n• 左键单击托盘图标同热键；右键托盘图标可打开配置或退出\n• 按 {quit_note} 退出\n\n快捷键可在 {} 中修改。",
                         config::config_path().display()
                     ),
                     MB_ICONINFORMATION,
@@ -108,7 +111,7 @@ fn main() {
             util::log_line(&format!("fatal: {msg}"));
             if !cfg!(debug_assertions) {
                 show_message(
-                    &format!("启动失败：{msg}\n\n详情见 %LOCALAPPDATA%\\capy-zh-overlay\\overlay.log"),
+                    &format!("启动失败：{msg}\n\n详情见 %LOCALAPPDATA%\\win-screen-translator\\overlay.log"),
                     MB_ICONERROR,
                 );
             }
@@ -118,7 +121,7 @@ fn main() {
 
 fn show_message(text: &str, icon: MESSAGEBOX_STYLE) {
     let text_w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let title_w: Vec<u16> = "Capy 中文浮层".encode_utf16().chain(std::iter::once(0)).collect();
+    let title_w: Vec<u16> = util::APP_NAME.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         MessageBoxW(None, PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_OK | icon);
     }
@@ -136,7 +139,7 @@ fn show_first_run_hint(primary_hotkey: &str, quit_hotkey: Option<&str>) {
     let quit_line = quit_hotkey.map(|k| format!("• 按 {k} 退出\n")).unwrap_or_default();
     show_message(
         &format!(
-            "Capy 中文浮层已启动并在后台运行（没有主窗口，托盘区有图标）。\n\n• 屏幕右下角有常驻浮窗按钮「自动翻译 关/开」，点击开启后，切换窗口或页面变化会自动翻译，无需再按快捷键；再点一次关闭\n• 浮窗按钮可拖动位置；右键按钮或托盘图标可打开菜单\n• 按 {primary_hotkey} 可手动翻译/隐藏（自动翻译开启时会先关闭自动翻译）\n{quit_line}\n快捷键可在 {} 中修改。",
+            "Windows 屏幕翻译已启动并在后台运行（没有主窗口，托盘区有图标）。\n\n• 屏幕右下角有常驻浮窗按钮「自动翻译 关/开」，点击开启后，切换窗口或页面变化会自动翻译，支持浏览器和各类桌面应用；再点一次关闭\n• 浮窗按钮可拖动位置；右键按钮或托盘图标可打开菜单\n• 按 {primary_hotkey} 可手动翻译/隐藏（自动翻译开启时会先关闭自动翻译）\n{quit_line}\n快捷键和跟随应用可在 {} 中修改。",
             config::config_path().display()
         ),
         MB_ICONINFORMATION,
@@ -145,7 +148,7 @@ fn show_first_run_hint(primary_hotkey: &str, quit_hotkey: Option<&str>) {
 
 fn run() -> Result<()> {
     unsafe {
-        let _mutex = CreateMutexW(None, false, w!("Local\\CapyZhOverlayMutex"))?;
+        let _mutex = CreateMutexW(None, false, w!("Local\\WinScreenTranslatorMutex"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Err(anyhow!(ALREADY_RUNNING));
         }
@@ -155,10 +158,26 @@ fn run() -> Result<()> {
     let font_extra_px = cfg.font_extra_px.clamp(-4, 20);
     let button_font_px = cfg.button_font_px.clamp(12, 28);
     let follow_capy = cfg.follow_capy;
+    let follow_apps = capy::normalize_apps(&cfg.follow_apps);
+    let exclude_apps = capy::normalize_apps(&cfg.exclude_apps);
+    let ocr_language = cfg.ocr_language.trim().to_string();
+    let mt_provider = cfg.mt_provider.trim().to_string();
+    let show_button = cfg.show_button;
     util::log_line(&format!(
-        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}",
-        cfg.hotkey, cfg.quit_hotkey, font_extra_px, button_font_px, follow_capy
+        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}, follow_apps=[{}], exclude_apps=[{}], ocr_language='{}', mt_provider='{}', show_button={}",
+        cfg.hotkey,
+        cfg.quit_hotkey,
+        font_extra_px,
+        button_font_px,
+        follow_capy,
+        follow_apps.join(", "),
+        exclude_apps.join(", "),
+        ocr_language,
+        mt_provider,
+        show_button
     ));
+    ocr::set_preferred_language(&ocr_language);
+    capy::set_exclude_apps(&exclude_apps);
     if follow_capy {
         match autostart::enable() {
             Ok(()) => util::log_line("auto-start registry entry enabled"),
@@ -171,13 +190,14 @@ fn run() -> Result<()> {
             Err(e) => util::log_line(&format!("failed to disable auto-start registry entry: {e:#}")),
         }
     }
-    let capy_running = !follow_capy || capy::is_running();
+    let target_running = !follow_capy || capy::target_running(&follow_apps);
 
     let translator = {
         let tr = Translator::load(&cfg);
         util::log_line(&format!(
-            "machine translation fallback enabled: {}, sentence translation: {}",
+            "machine translation enabled: {}, provider: {}, sentence translation: {}",
             tr.mt_enabled(),
+            tr.provider_label(),
             tr.translate_sentences()
         ));
         Arc::new(Mutex::new(tr))
@@ -193,7 +213,7 @@ fn run() -> Result<()> {
         ui_state.auto_mode,
         button_font_px,
     )?;
-    if !capy_running {
+    if !target_running || !show_button {
         button.set_visible(false);
     }
 
@@ -247,11 +267,11 @@ fn run() -> Result<()> {
         .cloned()
         .unwrap_or_else(|| "Alt+Shift+T".to_string());
     let tip = match &quit_display {
-        Some(q) => format!("Capy 中文浮层｜{primary} 翻译/隐藏｜{q} 退出｜右键菜单"),
-        None => format!("Capy 中文浮层｜{primary} 翻译/隐藏｜右键菜单"),
+        Some(q) => format!("{}｜{primary} 翻译/隐藏｜{q} 退出｜右键菜单", util::APP_NAME),
+        None => format!("{}｜{primary} 翻译/隐藏｜右键菜单", util::APP_NAME),
     };
-    let tray_tip = if follow_capy && !capy_running {
-        "Capy 中文浮层｜等待 Capy 启动｜右键菜单".to_string()
+    let tray_tip = if follow_capy && !target_running {
+        format!("{}｜等待目标应用启动｜右键菜单", util::APP_NAME)
     } else {
         tip.clone()
     };
@@ -291,15 +311,17 @@ fn run() -> Result<()> {
         edit_rects: Vec::new(),
         font_extra_px,
         follow_capy,
-        capy_running,
-        last_capy_check: None,
+        follow_apps,
+        show_button,
+        target_running,
+        last_target_check: None,
         tray_tip_base: tip,
     };
     if app.auto_mode {
         util::log_line("auto mode restored from state.json");
         app.auto_dirty = true;
         app.auto_last_change = Some(Instant::now());
-        if app.capy_running {
+        if app.target_running {
             auto_tick(&mut app);
         }
     }
@@ -329,7 +351,7 @@ fn run() -> Result<()> {
             WM_TIMER => {
                 if msg.wParam.0 == TIMER_CHECK {
                     update_last_target(&mut app);
-                    check_capy_state(&mut app);
+                    check_target_state(&mut app);
                     check_overlay_target(&mut app);
                     auto_tick(&mut app);
                 } else {
@@ -387,7 +409,7 @@ fn is_valid_target(hwnd: HWND) -> bool {
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
-    if pid == std::process::id() || is_shell_window(hwnd) {
+    if pid == std::process::id() || is_shell_window(hwnd) || capy::is_excluded_hwnd(hwnd) {
         return false;
     }
     unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
@@ -437,10 +459,6 @@ fn start_translation(app: &mut App) {
 }
 
 fn manual_translate(app: &mut App) {
-    if app.follow_capy && !app.capy_running {
-        util::log_line("Capy is not running; waiting");
-        return;
-    }
     if app.busy.load(Ordering::SeqCst) {
         util::log_line("translation already running; ignored");
         return;
@@ -559,8 +577,8 @@ fn set_auto_mode(app: &mut App, on: bool) {
 }
 
 fn update_tray_tip(app: &App) {
-    let tip = if app.follow_capy && !app.capy_running {
-        "Capy 中文浮层｜等待 Capy 启动｜右键菜单".to_string()
+    let tip = if app.follow_capy && !app.target_running {
+        format!("{}｜等待目标应用启动｜右键菜单", util::APP_NAME)
     } else {
         app.tray_tip_base.clone()
     };
@@ -569,26 +587,28 @@ fn update_tray_tip(app: &App) {
     }
 }
 
-fn check_capy_state(app: &mut App) {
+fn check_target_state(app: &mut App) {
     if !app.follow_capy {
         return;
     }
     let now = Instant::now();
-    if let Some(t) = app.last_capy_check {
+    if let Some(t) = app.last_target_check {
         if now.duration_since(t).as_millis() < 1000 {
             return;
         }
     }
-    app.last_capy_check = Some(now);
-    let running = capy::is_running();
-    if running == app.capy_running {
+    app.last_target_check = Some(now);
+    let running = capy::target_running(&app.follow_apps);
+    if running == app.target_running {
         return;
     }
-    app.capy_running = running;
+    app.target_running = running;
     if running {
-        util::log_line("Capy started; activating overlay");
-        app.button.set_visible(true);
-        app.button.raise();
+        util::log_line("target app started; activating overlay");
+        app.button.set_visible(app.show_button);
+        if app.show_button {
+            app.button.raise();
+        }
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
@@ -601,7 +621,7 @@ fn check_capy_state(app: &mut App) {
             auto_tick(app);
         }
     } else {
-        util::log_line("Capy exited; hiding overlay and waiting");
+        util::log_line("target apps exited; hiding overlay and waiting");
         app.overlay.hide();
         app.button.set_visible(false);
         app.auto_target = None;
@@ -620,22 +640,22 @@ fn set_follow_capy(app: &mut App, on: bool) {
     config::set_follow_capy(on);
     if on {
         match autostart::enable() {
-            Ok(()) => util::log_line("follow Capy enabled; auto-start registry entry enabled"),
+            Ok(()) => util::log_line("follow target apps enabled; auto-start registry entry enabled"),
             Err(e) => util::log_line(&format!("failed to enable auto-start registry entry: {e:#}")),
         }
         watchdog::spawn();
     } else {
         match autostart::disable() {
-            Ok(()) => util::log_line("follow Capy disabled; auto-start registry entry removed"),
+            Ok(()) => util::log_line("follow target apps disabled; auto-start registry entry removed"),
             Err(e) => util::log_line(&format!("failed to disable auto-start registry entry: {e:#}")),
         }
     }
     let now = Instant::now();
-    app.last_capy_check = None;
-    let running = !on || capy::is_running();
-    app.capy_running = running;
-    app.button.set_visible(running);
-    if running {
+    app.last_target_check = None;
+    let running = !on || capy::target_running(&app.follow_apps);
+    app.target_running = running;
+    app.button.set_visible(running && app.show_button);
+    if running && app.show_button {
         app.button.raise();
     }
     app.overlay.hide();
@@ -647,14 +667,32 @@ fn set_follow_capy(app: &mut App, on: bool) {
     app.auto_last_poll = None;
     app.auto_last_translate = None;
     update_tray_tip(app);
-    util::log_line(if on { "follow Capy enabled" } else { "follow Capy disabled" });
+    util::log_line(if on { "follow target apps enabled" } else { "follow target apps disabled" });
     if running && app.auto_mode {
         auto_tick(app);
     }
 }
 
+fn set_show_button(app: &mut App, on: bool) {
+    if app.show_button == on {
+        return;
+    }
+    app.show_button = on;
+    config::set_show_button(on);
+    let visible = on && app.target_running;
+    app.button.set_visible(visible);
+    if visible {
+        app.button.raise();
+    }
+    util::log_line(if on {
+        "floating button shown"
+    } else {
+        "floating button hidden"
+    });
+}
+
 fn auto_tick(app: &mut App) {
-    if !app.auto_mode || app.button.is_dragging() || (app.follow_capy && !app.capy_running) {
+    if !app.auto_mode || app.button.is_dragging() || (app.follow_capy && !app.target_running) {
         return;
     }
     let now = Instant::now();
@@ -769,7 +807,7 @@ fn handle_button_message(app: &mut App, msg: &MSG) {
             }
         }
         WM_RBUTTONUP => {
-            let cmd = tray::show_menu(app.button.hwnd(), app.auto_mode, app.follow_capy);
+            let cmd = tray::show_menu(app.button.hwnd(), app.auto_mode, app.follow_capy, app.show_button);
             handle_menu_command(app, cmd);
         }
         _ => {}
@@ -785,6 +823,8 @@ fn handle_menu_command(app: &mut App, cmd: Option<tray::TrayCommand>) {
         }
         Some(tray::TrayCommand::ToggleAuto) => toggle_auto_mode(app),
         Some(tray::TrayCommand::ToggleFollowCapy) => set_follow_capy(app, !app.follow_capy),
+        Some(tray::TrayCommand::ToggleButton) => set_show_button(app, !app.show_button),
+        Some(tray::TrayCommand::EditConfig) => tray::open_config_file(),
         Some(tray::TrayCommand::OpenConfigDir) => tray::open_config_dir(),
         Some(tray::TrayCommand::Quit) => unsafe {
             let _ = PostMessageW(
@@ -806,7 +846,7 @@ fn handle_tray(app: &mut App, event: u32) {
         }
         WM_RBUTTONUP => {
             util::log_line("tray right click");
-            let cmd = tray::show_menu(app.overlay.hwnd(), app.auto_mode, app.follow_capy);
+            let cmd = tray::show_menu(app.overlay.hwnd(), app.auto_mode, app.follow_capy, app.show_button);
             handle_menu_command(app, cmd);
         }
         _ => {}

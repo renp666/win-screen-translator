@@ -1,61 +1,110 @@
-# Capy 中文浮层（capy-zh-overlay）
+# Windows 屏幕翻译（win-screen-translator）
 
-Windows 系统级"外挂翻译"小工具：对当前前台窗口（主要是 Capy 桌面客户端）的窗口画面做 OCR，把识别出的英文界面文字、说明文字和悬浮提示实时翻译成中文，并用一个**透明、置顶、鼠标点击穿透、无边框**的浮层覆盖在原文字上方，译文样式尽量与原 UI 融合。
+Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器、Capy 桌面客户端、Electron 应用、Win32/UWP 桌面应用等）的窗口画面做 OCR，把识别出的英文界面文字、说明文字、按钮、菜单和悬浮提示实时翻译成中文，并用一个**透明、置顶、鼠标点击穿透、无边框**的浮层覆盖在原文字上方，译文样式尽量与原 UI 融合。
 
-- 不修改、不注入、不重启 Capy，不读取 Capy 的进程内存或登录凭据。
-- 因此不受 Capy 软件更新、页面布局变化影响。
+- 不修改、不注入、不重启目标应用，不读取目标应用的进程内存或登录凭据。
+- 因此不受目标应用更新、页面布局变化影响，也不需要浏览器扩展。
 - 使用 Rust + Win32 + Windows 自带 WinRT OCR，单个 exe，无常驻后台服务。
-- 提供**常驻浮窗按钮**：点击开启"自动翻译"后，切换窗口或页面内容变化会自动重新翻译，无需每次按快捷键。
-- **随 Capy 启动**：默认开启。程序会写入当前用户的启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\CapyZhOverlay`，值为 `"<exe>" --watch`），登录后由轻量守护进程在后台等待 Capy；检测到 `Capy.exe` 启动时自动拉起/激活浮层并恢复自动翻译，Capy 退出时隐藏浮层和按钮并继续等待。即使手动退出了浮层，下次 Capy 启动时守护进程也会重新拉起浮层。可在托盘/按钮右键菜单中勾选或取消「随 Capy 启动」。
+- 提供**常驻浮窗按钮**：点击开启“自动翻译”后，切换窗口或页面内容变化会自动重新翻译，无需每次按快捷键。
+- **随目标应用启动**：默认跟随 Capy 和常见浏览器（Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc），登录后由轻量守护进程等待目标应用；检测到目标应用启动时自动拉起/激活浮层并恢复自动翻译，目标应用退出时隐藏浮层和按钮并继续等待。可在托盘/按钮右键菜单中勾选或取消「随目标应用启动」，也可以在配置里自定义要跟随的 exe 列表。
 - 支持翻译**说明文字/长句**（在线机翻兜底）和**鼠标悬浮 tooltip / 弹出菜单**（`PrintWindow` + 同进程弹窗合成捕获）。
 - **输入框不翻译**：通过 UI Automation 找出目标窗口中的 Edit 输入控件，跳过其区域内的 OCR 文本，并把输入框区域从自动翻译指纹中排除；在输入框里打字不会触发重翻，也不会被译文浮层遮挡。
+- **0.2.0 起更名为 `win-screen-translator`**（原名 `capy-zh-overlay`）：仓库、exe、数据目录、启动项、互斥量同步迁移；旧版配置/缓存/状态会自动迁移，旧启动项会被清理。
 
 ## 界面截图
 
-![主界面：说明文字、按钮和浮窗按钮](docs/screenshot-main.png)
+以下均为实际运行效果，不是只截插件本身：
+
+![Capy 桌面端翻译效果：界面文案、按钮和状态行被翻译成中文](docs/screenshot-capy.png)
+
+![Microsoft Edge 浏览器页面翻译效果：无需浏览器扩展，直接覆盖中文译文](docs/screenshot-browser.png)
 
 ![Tooltip 悬浮翻译](docs/screenshot-tooltip.png)
+
+## 支持的操作系统与运行要求
+
+### 支持
+
+- **Windows 11 x64**（本机实测：Windows 11 Pro 26300，150% DPI，1920×1080）。
+- **Windows 10 1809（build 17763）及以上 x64**。Windows OCR（WinRT `Windows.Media.Ocr`）从 Windows 10 1809 开始提供。
+- 需要系统安装至少一种 Windows OCR 语言包：
+  - `zh-Hans-CN`（简体中文；中文版 Windows 通常已自带，也能识别英文）；
+  - `en-US`（英文；对英文界面识别更准，推荐安装）。
+  - 程序默认 `ocr_language = "auto"`：优先使用已安装的 `en-US` / `en-GB`，否则使用 `zh-Hans-CN`，再否则使用系统用户配置语言。
+  - 安装英文 OCR 语言包（管理员 PowerShell）：
+
+    ```powershell
+    Add-WindowsCapability -Online -Name "Language.OCR~~~en-US~0.0.1.0"
+    ```
+
+    也可以在「设置 → 时间和语言 → 语言和区域 → English → 语言选项 → 可选功能」中安装「光学字符识别」。
+- 说明文字/长句的在线机翻需要网络；离线时仍可使用内置词典、自定义词典、OCR 修复和正则规则。
+
+### 不支持 / 有限制
+
+- **不支持 Windows 7 / 8 / 8.1**：系统没有 WinRT OCR 引擎。
+- **不支持 macOS、Linux**。
+- **未提供 Windows ARM64 / 32 位 x86 构建**，也未在这些平台测试。
+- **DRM / 受保护内容**（部分视频、受保护 PDF、银行/版权窗口）可能捕获为黑屏或空白，无法翻译。
+- **以管理员身份运行的目标窗口**：如果本工具没有以管理员身份运行，受 Windows UIPI 限制，可能无法捕获或操作该窗口；需要时请以管理员身份运行本工具。
+- **独占全屏游戏 / 反作弊保护窗口**：可能无法捕获或覆盖；无边框窗口/窗口化游戏通常可用。
+- **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
+- 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
+
+## 0.2.0 升级亮点
+
+1. **通用目标应用跟随**：`follow_apps` 默认包含 `Capy.exe` 和常见浏览器；也可以加入任意桌面应用 exe（如 `Code.exe`、`Notepad.exe`、`WeChat.exe`）。守护进程检测到任一目标应用运行就拉起/激活浮层，全部退出后隐藏并等待。
+2. **排除应用**：`exclude_apps` 中的进程不会被翻译（例如密码管理器、游戏、录屏/直播窗口），自动翻译会跳过并隐藏浮层。
+3. **OCR 语言自动优选 / 可配置**：`ocr_language` 支持 `auto`、`en-US`、`zh-Hans-CN` 等；启动日志会列出系统可用 OCR 语言和最终使用的语言。
+4. **翻译服务链**：`mt_provider` 支持 `auto`（Google → MyMemory）、`google`、`mymemory`、`off`；Google 免费无 key 端点优先，MyMemory 兜底；带本地缓存、并发请求和失败/配额熔断。
+5. **自定义词典**：在数据目录放置 `custom-dict.json`，即可覆盖/补充内置词典，适合专有名词、项目名、产品名；示例见 `data/custom-dict.example.json`。
+6. **隐藏浮窗按钮**：`show_button` 可设为 `false`，或右键托盘/按钮菜单取消「显示浮窗按钮」；隐藏后仍可用热键和托盘菜单。
+7. **托盘菜单增强**：新增「编辑配置文件」「显示浮窗按钮」「随目标应用启动」；「打开配置目录」保留。
+8. **命名与迁移**：仓库/程序更名为 `win-screen-translator`；旧 `%LOCALAPPDATA%\capy-zh-overlay\` 数据自动迁移到 `%LOCALAPPDATA%\win-screen-translator\`；旧启动项 `CapyZhOverlay` 自动清理并写入 `WinScreenTranslator`；旧环境变量 `CAPY_ZH_*` 仍兼容。
+9. **兼容性增强**：浏览器（Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc）、Capy 桌面端、Electron 应用、Win32/UWP/WinUI 应用、PDF/聊天/文档窗口等，只要画面可见且未被 DRM 保护，都可以尝试 OCR 翻译；捕获失败自动从 `PrintWindow` 回退到屏幕 `BitBlt`。
 
 ## 安装 / 下载
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/capy-zh-overlay.exe`](dist/capy-zh-overlay.exe)，或从 [Releases](https://github.com/renp666/capy-zh-overlay/releases) 下载 `capy-zh-overlay.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
-4. 默认开启「随 Capy 启动」：程序会写入当前用户启动项，登录后由守护进程等待 Capy，Capy 启动时自动拉起浮层。可在右键菜单中取消。
+4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。
+5. 如果 Windows SmartScreen 提示未知发布者，可点「更多信息 → 仍要运行」（程序未做代码签名）。
 
-> 系统要求：Windows 10/11 x64；需要系统安装中文（`zh-Hans-CN`）或英文 OCR 语言包（Windows 中文系统通常已自带）。说明文字/长句的在线机翻需要网络；离线时仍可使用内置词典和 OCR 修复。
+> 系统要求：Windows 10 1809+ / Windows 11 x64；需要系统安装 `zh-Hans-CN` 或 `en-US` OCR 语言包（推荐 `en-US`）。说明文字/长句的在线机翻需要网络；离线时仍可使用内置词典、自定义词典和 OCR 修复。
 
 ### 从源码构建
 
 ```bash
-cd capy-zh-overlay
+cd win-screen-translator
 cargo build --release
-# 产物：target/release/capy-zh-overlay.exe
+# 产物：target/release/win-screen-translator.exe
 ```
 
 需要 Rust 工具链（stable）。仓库已包含 `Cargo.lock`、`data/dict.json` 和 `.cargo/config.toml`（rsproxy 镜像配置，可按需删除或替换）。
 
 ## 使用
 
-1. 运行 `dist\capy-zh-overlay.exe`（第一次启动会写日志到 `%LOCALAPPDATA%\capy-zh-overlay\overlay.log`，并弹出一次使用说明，点"确定"即可；之后启动不再弹说明，程序在后台运行，不会出现主窗口，托盘区会有图标）。
-   - 如果不小心再次双击启动，会弹出"Capy 中文浮层已在后台运行"的用法提示，而不是启动失败；建议只启动一次。
+1. 运行 `dist\win-screen-translator.exe`（第一次启动会写日志到 `%LOCALAPPDATA%\win-screen-translator\overlay.log`，并弹出一次使用说明，点“确定”即可；之后启动不再弹说明，程序在后台运行，不会出现主窗口，托盘区会有图标）。
+   - 如果不小心再次双击启动，会弹出“Windows 屏幕翻译已在后台运行”的用法提示，而不是启动失败；建议只启动一次。
 2. 屏幕上会出现常驻浮窗按钮（默认在右下角，可拖动位置）：
    - 显示 **`自动翻译 关`**（深色）：自动翻译未开启。
    - 点击按钮 → 变为 **`自动翻译 开`**（蓝色，带绿色圆点），立即翻译当前前台窗口；之后切换窗口、切换页面（窗口标题变化或画面内容变化）会自动重新翻译。
    - 再点一次按钮 → 关闭自动翻译并隐藏浮层。
-   - 右键按钮可打开菜单：翻译当前窗口 / 隐藏翻译浮层 / 开启或关闭自动翻译 / 随 Capy 启动（勾选开关）/ 打开配置目录 / 退出。
+   - 右键按钮可打开菜单：翻译当前窗口 / 隐藏翻译浮层 / 开启或关闭自动翻译 / 随目标应用启动（勾选开关）/ 显示浮窗按钮（勾选开关）/ 编辑配置文件 / 打开配置目录 / 退出。
    - 按钮使用 `WS_EX_NOACTIVATE`，点击和拖动不会抢走目标窗口焦点；位置和自动翻译开关状态保存在 `state.json`，下次启动恢复。
 3. 手动模式（自动翻译关闭时）：
    - 按翻译热键（默认 **`Alt + Shift + T`**，可配置）：翻译当前前台窗口；再按一次隐藏并刷新。
    - 自动翻译开启时按热键或左键单击托盘图标：会先关闭自动翻译并隐藏浮层。
+   - 手动翻译不要求目标应用在 `follow_apps` 中；即使跟随目标未运行，也可以按热键翻译当前前台窗口（按钮可能处于隐藏状态）。
 4. 切换前台窗口、最小化目标窗口、移动/缩放目标窗口时，浮层会在 200 ms 内自动隐藏；自动翻译开启时会对新的前台窗口重新翻译。
 5. 托盘图标：
    - **左键单击**：同手动热键（自动翻译开启时先关闭自动翻译；否则翻译/隐藏当前窗口）。
-   - **右键单击**：菜单包含「翻译当前窗口」「隐藏翻译浮层」「开启/关闭自动翻译」「随 Capy 启动」「打开配置目录」「退出」。
+   - **右键单击**：菜单包含「翻译当前窗口」「隐藏翻译浮层」「开启/关闭自动翻译」「随目标应用启动」「显示浮窗按钮」「编辑配置文件」「打开配置目录」「退出」。
    - Windows 11 默认可能把新托盘图标收进任务栏右下角的 `^` 溢出区，点开即可看到。
-6. 退出：托盘/按钮右键 →「退出」，或按退出热键（默认 **`Alt + Shift + X`**），也可在任务管理器结束 `capy-zh-overlay.exe`。
+6. 退出：托盘/按钮右键 →「退出」，或按退出热键（默认 **`Alt + Shift + X`**），也可在任务管理器结束 `win-screen-translator.exe`。
 
 浮层窗口样式：`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`，鼠标操作会穿透到下方窗口，不会抢焦点。使用 `UpdateLayeredWindow(ULW_ALPHA)` 逐像素透明渲染：
 
@@ -65,31 +114,11 @@ cargo build --release
 - 字体为 `Microsoft YaHei UI` **半粗字重**（`FW_SEMIBOLD`），字号按原 OCR 行高约 `0.78` 倍再 `+ font_extra_px`（默认 `+4 px`）估算，并自动缩小以适配宽度；浮窗按钮文字字号由 `button_font_px` 控制（默认 19 px）、半粗并居中显示；
 - 单行 tooltip 的译文块会扩展到整个 tooltip 区域（并向右留出少量余量），左侧留 8 px 内边距，避免原英文从边缘露出。
 
-## 捕获方式
-
-- 优先使用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` 捕获目标窗口完整内容（不含我们自己的浮层/按钮），再裁剪出客户区；对 DPI-unaware 窗口会按系统 DPI 自动放大补偿，避免坐标错位。
-- 枚举 z-order 中位于目标窗口之上、同进程、可见的顶层弹窗（tooltip、菜单、popup 等），用 `PrintWindow` 捕获并合成到目标图像；弹窗超出目标客户区时会自动扩展捕获区域和浮层区域，保证 tooltip 完整显示和翻译。
-- 如果 `PrintWindow` 失败或返回空白/纯色图像，自动回退到 GDI `BitBlt` 屏幕捕获；浮窗按钮区域始终会被遮罩，避免把按钮本身 OCR 进去；回退路径下还会遮罩旧浮层补丁区域，避免把旧译文再次 OCR 进去（`PrintWindow` 路径不遮罩旧补丁，以便识别旧补丁下方的新内容）。
-- 自动翻译轮询时同样使用上述捕获；`PrintWindow` 路径下指纹基于完整窗口图像（只排除浮窗按钮和输入框区域），因此 tooltip 出现/消失、以及原先被浮层覆盖区域下的内容变化都能被检测到。
-- 输入框排除：每次翻译时通过 UI Automation（`IUIAutomation::ElementFromHandle` + `ControlType=Edit`）获取目标窗口内可见 Edit 控件的屏幕矩形；OCR 行中心落在这些矩形内时跳过翻译，同时把这些矩形加入自动翻译指纹的排除区域。Capy 的 Electron 输入框会暴露为 `Edit [Message]`，因此输入框里的占位文字和已输入文字都不会被翻译或遮挡；如果某个应用不暴露 UIA Edit 控件，则退化为仅按普通 OCR 规则处理。
-- OCR 区域补偿：Windows OCR 在深色界面上偶尔会漏掉带彩色背景的按钮文字（例如蓝底白字按钮）。程序会在整图 OCR 后检测画面中“与背景色差明显、填充率高的矩形区域”（最多 16 个），对其中尚未识别出文字的区域单独裁剪并 OCR，再把结果按坐标合并、去重；这样按钮文字也能稳定翻译。
-
-## 自动翻译模式
-
-- 开启后每约 350–400 ms 对当前前台窗口做一次捕获并计算粗粒度指纹；只有检测到变化才触发 OCR + 翻译。
-- 触发条件：
-  1. 前台窗口切换（目标窗口句柄变化）；
-  2. 目标窗口标题变化（例如 Capy 切换线程/页面）；
-  3. 画面指纹变化（包括 tooltip/菜单出现或消失），并等待约 180 ms 稳定后触发，避免动画/加载过程中频繁 OCR。
-- 同一目标窗口重新翻译时，旧浮层会保留到新译文准备好后再一次性替换，减少闪烁；如果新结果为空、翻译失败或目标窗口切换，则隐藏旧浮层。如果翻译期间内容又变化，会自动再翻译一次。
-- 自动翻译开启时，前台窗口是桌面/任务栏/开始菜单等无效窗口时浮层隐藏并暂停；回到应用窗口后自动恢复。
-- 自动翻译会作用于**任意前台应用窗口**（不只 Capy），因为它是系统级屏幕翻译工具。
-
 ## 配置与环境变量
 
-### 配置文件：`%LOCALAPPDATA%\capy-zh-overlay\config.json`
+### 配置文件：`%LOCALAPPDATA%\win-screen-translator\config.json`
 
-首次启动会自动生成默认配置：
+首次启动会自动生成默认配置；旧版 `%LOCALAPPDATA%\capy-zh-overlay\config.json` 会自动迁移：
 
 ```json
 {
@@ -99,59 +128,100 @@ cargo build --release
   "mt_email": "",
   "font_extra_px": 4,
   "button_font_px": 19,
-  "follow_capy": true
+  "follow_capy": true,
+  "follow_apps": [
+    "Capy.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe"
+  ],
+  "exclude_apps": [],
+  "ocr_language": "auto",
+  "mt_provider": "auto",
+  "show_button": true
 }
 ```
 
 - `hotkey`：手动翻译/隐藏热键，支持用逗号或 `|` 配置多个组合键，例如 `"F9, Ctrl+Alt+T"`，任意一个都能触发。
 - `quit_hotkey`：退出热键；设为空字符串 `""` 可禁用退出热键（仍可用托盘/按钮菜单退出）。
 - `translate_sentences`：是否用在线机翻翻译说明文字/长句（默认 `true`）；设为 `false` 时只翻译词典/正则命中的 UI 标签和短标签。
-- `mt_email`：可选，填写邮箱后会作为 MyMemory 的 `de` 参数传入，提高匿名免费配额（默认空）。不填也能用，但匿名配额有限。
+- `mt_email`：可选，填写邮箱后会作为 MyMemory 的 `de` 参数传入，提高匿名免费配额（默认空）。Google 端点不需要邮箱。
 - `font_extra_px`：译文相对原文字行高的额外字号（默认 `4`，允许范围 `-4` 到 `20`）；想整体调大/调小译文时改这里即可，无需重新编译。
 - `button_font_px`：右下角常驻浮窗按钮文字字号（默认 `19`，允许范围 `12` 到 `28`）。
-- `follow_capy`：是否跟随 Capy 启动（默认 `true`）。开启时程序会写入/更新当前用户启动项（带 `--watch` 守护进程），守护进程等待 `Capy.exe`：Capy 启动时拉起/激活浮层并恢复自动翻译，Capy 退出时隐藏浮层和按钮；关闭时会删除启动项并让守护进程退出，浮窗按钮始终显示。也可以在托盘/按钮右键菜单中直接切换。
+- `follow_capy`：是否启用「随目标应用启动」（默认 `true`）。保留旧字段名以兼容旧配置；开启时程序会写入/更新当前用户启动项（带 `--watch` 守护进程），守护进程等待 `follow_apps` 中的任意进程：启动时拉起/激活浮层并恢复自动翻译，全部退出时隐藏浮层和按钮；关闭时会删除启动项并让守护进程退出，浮窗按钮始终显示（除非 `show_button=false`）。也可以在托盘/按钮右键菜单中直接切换。
+- `follow_apps`：要跟随的进程名列表（大小写不敏感；可省略 `.exe`，程序会自动补全）。默认包含 Capy 和常见浏览器；可加入任意桌面应用，例如 `"Code.exe"`、`"Notepad.exe"`、`"WeChat.exe"`。设为空数组时按 `["Capy.exe"]` 处理。
+- `exclude_apps`：不翻译的进程名列表（例如 `["keepass.exe", "1password.exe"]`）。当前台窗口属于这些进程时，自动翻译会跳过并隐藏浮层；手动热键也不会翻译它们。
+- `ocr_language`：Windows OCR 识别语言。`"auto"`（默认）优先 `en-US` / `en-GB`，其次 `zh-Hans-CN` / `zh-CN`，最后使用用户配置语言；也可以指定 `"en-US"`、`"zh-Hans-CN"` 等。指定语言未安装时会记录日志并自动回退到 `auto`。
+- `mt_provider`：在线机翻服务链：
+  - `"auto"`（默认）：先 Google Translate 免费无 key 端点，失败/无结果/配额用尽时回退 MyMemory；
+  - `"google"`：只用 Google；
+  - `"mymemory"`：只用 MyMemory；
+  - `"off"`：关闭在线机翻，只用内置词典、自定义词典和正则规则。
+- `show_button`：是否显示常驻浮窗按钮（默认 `true`）。设为 `false` 后仍可用热键和托盘菜单；可在右键菜单中切换。
 - 支持的修饰键：`Ctrl`、`Alt`、`Shift`、`Win`；主按键支持 `A`–`Z`、`0`–`9`、`F1`–`F24`、`Space`、`Tab`、`Enter`、`Esc`、`Delete`、`Insert`、`Home`、`End`、`PageUp`、`PageDown`、方向键以及常见符号键（`-`、`=`、`[`、`]`、`;`、`'`、`,`、`.`、`/`、`` ` `` 等）。
-- 修改配置后需要退出并重新启动程序生效；托盘/按钮右键「打开配置目录」可直接打开该目录。
+- 修改配置后需要退出并重新启动程序生效；托盘/按钮右键「编辑配置文件」可直接打开 `config.json`，「打开配置目录」可打开数据目录。
 - 如果配置的翻译热键全部注册失败（例如被其他程序占用），启动时会弹窗提示并写入 `overlay.log`。
+
+### 自定义词典：`%LOCALAPPDATA%\win-screen-translator\custom-dict.json`
+
+格式为 JSON 对象，键为英文原文，值为中文译文；自定义词条会覆盖内置词典，并参与 OCR 纠错词表。示例（也可参考仓库里的 `data/custom-dict.example.json`）：
+
+```json
+{
+  "My Project": "我的项目",
+  "Acme Dashboard": "Acme 控制台",
+  "Deploy to Production": "部署到生产环境"
+}
+```
+
+修改后重启程序生效；如果 JSON 格式错误，程序会记录 `custom-dict.json is invalid; ignored` 并继续使用内置词典。
 
 ### 环境变量
 
 | 变量 | 作用 |
 | --- | --- |
-| `CAPY_ZH_MT=0` | 完全禁用在线机翻，只用内置词典和正则（完全离线） |
-| `CAPY_ZH_OVERLAY_DEBUG_DIR=<目录>` | 输出调试文件：`capture.bmp`、`ocr.json`、`fixed.json`、`overlay.json`。**包含屏幕截图和 OCR 原文，注意隐私** |
-| `CAPY_ZH_FAKE_CAPY=0` / `=1` | 仅用于测试：强制模拟 Capy 未运行 / 正在运行 |
-| `CAPY_ZH_FAKE_CAPY_FILE=<文件>` | 仅用于测试：根据文件是否存在模拟 Capy 启动/退出，便于验证运行时切换 |
+| `SCREEN_ZH_MT=0` | 完全禁用在线机翻，只用内置词典、自定义词典和正则（完全离线）；旧名 `CAPY_ZH_MT` 仍兼容 |
+| `SCREEN_ZH_MT_PROVIDER=google` / `mymemory` / `off` | 临时覆盖 `mt_provider`（便于测试/排障）；旧名 `CAPY_ZH_MT_PROVIDER` 仍兼容 |
+| `SCREEN_ZH_OVERLAY_DEBUG_DIR=<目录>` | 输出调试文件：`capture.bmp`、`ocr.json`、`fixed.json`、`overlay.json`。**包含屏幕截图和 OCR 原文，注意隐私**；旧名 `CAPY_ZH_OVERLAY_DEBUG_DIR` 仍兼容 |
+| `SCREEN_ZH_FAKE_CAPY=0` / `=1` | 仅用于测试：强制模拟目标应用未运行 / 正在运行；旧名 `CAPY_ZH_FAKE_CAPY` 仍兼容 |
+| `SCREEN_ZH_FAKE_CAPY_FILE=<文件>` | 仅用于测试：根据文件是否存在模拟目标应用启动/退出，便于验证运行时切换；旧名 `CAPY_ZH_FAKE_CAPY_FILE` 仍兼容 |
 
-本地数据目录：`%LOCALAPPDATA%\capy-zh-overlay\`
+本地数据目录：`%LOCALAPPDATA%\win-screen-translator\`（旧目录 `%LOCALAPPDATA%\capy-zh-overlay\` 首次启动自动迁移）
 
-- `config.json`：快捷键、说明文字机翻开关、MyMemory 邮箱、译文字号、浮窗按钮字号、是否随 Capy 启动
+- `config.json`：快捷键、说明文字机翻开关、MyMemory 邮箱、译文字号、浮窗按钮字号、跟随/排除应用、OCR 语言、翻译服务、是否显示按钮
 - `state.json`：浮窗按钮位置与自动翻译开关状态
 - `overlay.log`：启动、耗时、错误日志（不记录 OCR 全文）
-- `cache.json`：MyMemory 返回的翻译缓存，避免重复请求
+- `cache.json`：Google / MyMemory 返回的翻译缓存，避免重复请求
+- `custom-dict.json`：可选自定义词典
 - `hint_shown`：首次启动说明已显示的标记；删除该文件后下次启动会再次显示说明
 
 ## 翻译策略
 
-1. **内置词典**（约 2,410 条 UI 文案，来源为 `../capy-zh-extension/extension/dict.js` 并补充了桌面端 OCR 词条与 Capy 设置页/说明文字）——大小写不敏感，处理 `…`/`...`、弯直引号、冒号/问号/叹号后缀。
-2. **OCR 文本修复**（`src/ocrfix.rs`）：
+1. **内置词典**（约 2,434 条 UI 文案，来源为 `../capy-zh-extension/extension/dict.js` 并补充了桌面端 OCR 词条与 Capy 设置页/说明文字）——大小写不敏感，处理 `…`/`...`、弯直引号、冒号/问号/叹号后缀。
+2. **自定义词典**（`custom-dict.json`）：优先于内置词典，适合专有名词和项目术语。
+3. **OCR 文本修复**（`src/ocrfix.rs`）：
    - 去除行首/行尾噪声符号、全角标点归一化、清理英文行中误识的少量 CJK 字符；
    - 基于内置词典词表 + 常见英文词表修复 `l/i/1`、`0/o`、`5/s`、`8/b`、`6/g` 等 OCR 混淆；
    - 合并被 OCR 拆开的单词（`0 n` → `on`、`thi s` → `this`、`a ffe cts` → `affects`、`p r evl ew` → `preview`、`lnteg ratiO ns` → `integrations`）；
    - 对未知词做编辑距离纠错（`prevtew`/`prevjew` → `preview`、`brows` → `browser`、`ooks` → `looks`），并拆分粘连词（`Thoughtfor` → `Thought for`）；
    - 合并版本号/小数（`V4. 1` → `V4.1`、`112. 6M` → `112.6M`）。
-3. **词典容错**：
+4. **词典容错**：
    - 行首/行尾常见误识符号（如 `0`、`g`、`©`、`山`）会被尝试剥离；
    - 词典匹配忽略空格差异（`N ew thread` → `New thread`、`Set u p environment` → `Set up environment`），并尝试把 `0` 当作 `o`；
-   - 4 词以上的行会尝试匹配"少了末尾 1–2 个词或末尾几个字符"的词典前缀（例如 `Runs a crew Of threads for`、`Runs a crew Of threads for yo` 都能匹配到 `Runs a crew of threads for you`）；
+   - 4 词以上的行会尝试匹配“少了末尾 1–2 个词或末尾几个字符”的词典前缀（例如 `Runs a crew Of threads for`、`Runs a crew Of threads for yo` 都能匹配到 `Runs a crew of threads for you`）；
    - 对较长且 OCR 有少量错字的已知文案，会按词重叠率 + 编辑距离做**相似行匹配**（例如 tooltip 被 OCR 成 `Where a pre•ae•••v link opens on 3 plain click...` 仍能匹配到正确的词典译文）。
-4. **正则规则**：相对时间（`5 minutes ago`、`in 2 hours`）、时长（`Worked for 2m 15s` → `耗时 2 分 15 秒`、`Worked for 5m 12S` 大小写不敏感、`Thought for 3s`、`Working for`、`Running for`、`Finished in`、`Failed after`）、数量（`12 files changed`、`1 2 files changed`、`3 projects`、`0 of 4`、`40M tokens`、`109 IM tokens`）、`Explored 2 files`（容忍 `l/I/1` 混淆）、`Edited/Editing <文件>` 等。
-5. **MyMemory 机翻兜底**（可关）：
+5. **正则规则**：相对时间（`5 minutes ago`、`in 2 hours`）、时长（`Worked for 2m 15s` → `耗时 2 分 15 秒`、`Worked for 5m 12S` 大小写不敏感、`Thought for 3s`、`Working for`、`Running for`、`Finished in`、`Failed after`）、数量（`12 files changed`、`1 2 files changed`、`3 projects`、`0 of 4`、`40M tokens`、`109 IM tokens`）、`Explored 2 files`（容忍 `l/I/1` 混淆）、`Edited/Editing <文件>` 等。
+6. **在线机翻兜底**（可关）：
    - 短 UI 标签：长度 3–42 字符、2–6 个英文单词、首字母大写、无数字和代码符号；
    - 说明文字/长句（`translate_sentences=true`）：长度 2–220 字符、含小写字母、排除路径/URL/文件名/代码符号，允许常见标点、版本号（`V4.1`）、时长（`4s`）、`@`/`/` 等；
-   - 每帧收集所有待翻译行，去重后最多 3 个线程并行请求 MyMemory；结果写入 `cache.json`；
-   - 失败 3 次或配额用尽（429 / `quotaFinished` / 异常响应）后本次会话暂停机翻，词典/正则仍可用。
-6. 含中日韩字符的行默认跳过，不翻译（避免把已是中文的内容再翻一遍）；英文行中误识的少量 CJK 噪声会先被清理。
+   - 每帧收集所有待翻译行，去重后最多 3 个线程并行请求；结果写入 `cache.json`；
+   - `mt_provider="auto"` 时先请求 Google Translate 免费端点 `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=...`，失败/无结果/配额用尽时回退 MyMemory `https://api.mymemory.translated.net/get`；
+   - 某个服务连续失败 3 次或返回 429/配额用尽后，本次会话暂停该服务；另一个服务仍可用时继续兜底；全部不可用时词典/正则仍可用。
+7. 含中日韩字符的行默认跳过，不翻译（避免把已是中文的内容再翻一遍）；英文行中误识的少量 CJK 噪声会先被清理。
 
 重建词典：
 
@@ -161,6 +231,28 @@ node scripts/build-dict.mjs
 
 会读取同工作区的 `../capy-zh-extension/extension/dict.js`，合并补充词条后写入 `data/dict.json`（该文件通过 `include_str!` 编译进 exe，改完词典必须重新 `cargo build`）。`data/common-words.txt` 是 OCR 纠错用的常见英文词表。
 
+## 捕获方式与兼容性
+
+- 优先使用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` 捕获目标窗口完整内容（不含我们自己的浮层/按钮），再裁剪出客户区；对 DPI-unaware 窗口会按系统 DPI 自动放大补偿，避免坐标错位。
+- 枚举 z-order 中位于目标窗口之上、同进程、可见的顶层弹窗（tooltip、菜单、popup 等），用 `PrintWindow` 捕获并合成到目标图像；弹窗超出目标客户区时会自动扩展捕获区域和浮层区域，保证 tooltip 完整显示和翻译。
+- 如果 `PrintWindow` 失败或返回空白/纯色图像，自动回退到 GDI `BitBlt` 屏幕捕获；浮窗按钮区域始终会被遮罩，避免把按钮本身 OCR 进去；回退路径下还会遮罩旧浮层补丁区域，避免把旧译文再次 OCR 进去（`PrintWindow` 路径不遮罩旧补丁，以便识别旧补丁下方的新内容）。
+- 自动翻译轮询时同样使用上述捕获；`PrintWindow` 路径下指纹基于完整窗口图像（只排除浮窗按钮和输入框区域），因此 tooltip 出现/消失、以及原先被浮层覆盖区域下的内容变化都能被检测到。
+- 输入框排除：每次翻译时通过 UI Automation（`IUIAutomation::ElementFromHandle` + `ControlType=Edit`）获取目标窗口内可见 Edit 控件的屏幕矩形；OCR 行中心落在这些矩形内时跳过翻译，同时把这些矩形加入自动翻译指纹的排除区域。Capy 的 Electron 输入框会暴露为 `Edit [Message]`，因此输入框里的占位文字和已输入文字都不会被翻译或遮挡；如果某个应用不暴露 UIA Edit 控件，则退化为仅按普通 OCR 规则处理。
+- OCR 区域补偿：Windows OCR 在深色界面上偶尔会漏掉带彩色背景的按钮文字（例如蓝底白字按钮）。程序会在整图 OCR 后检测画面中“与背景色差明显、填充率高的矩形区域”（最多 16 个），对其中尚未识别出文字的区域单独裁剪并 OCR，再把结果按坐标合并、去重；这样按钮文字也能稳定翻译。
+- 浏览器兼容性：Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc 等只要窗口可见即可；不需要安装浏览器扩展。浏览器自带的“翻译此页”弹窗属于浏览器自身功能，与本工具无关；本工具直接覆盖页面文字。
+- 桌面应用兼容性：Capy（Electron）、VS Code 等 Electron 应用、Win32 应用、UWP/WinUI 应用、PDF/聊天/文档窗口等；具体能否捕获取决于窗口是否允许 `PrintWindow` 或屏幕 `BitBlt`（DRM/受保护内容除外）。
+
+## 自动翻译模式
+
+- 开启后每约 350–400 ms 对当前前台窗口做一次捕获并计算粗粒度指纹；只有检测到变化才触发 OCR + 翻译。
+- 触发条件：
+  1. 前台窗口切换（目标窗口句柄变化）；
+  2. 目标窗口标题变化（例如 Capy 切换线程/页面）；
+  3. 画面指纹变化（包括 tooltip/菜单出现或消失），并等待约 180 ms 稳定后触发，避免动画/加载过程中频繁 OCR。
+- 同一目标窗口重新翻译时，旧浮层会保留到新译文准备好后再一次性替换，减少闪烁；如果新结果为空、翻译失败或目标窗口切换，则隐藏旧浮层。如果翻译期间内容又变化，会自动再翻译一次。
+- 自动翻译开启时，前台窗口是桌面/任务栏/开始菜单等无效窗口，或属于 `exclude_apps` 时，浮层隐藏并暂停；回到应用窗口后自动恢复。
+- 自动翻译会作用于**任意前台应用窗口**（不只 Capy），因为它是系统级屏幕翻译工具。
+
 ## 构建
 
 要求：Windows 10 1809+、Rust 工具链（本机为 `rustc 1.100.1`，`x86_64-pc-windows-gnu` 目标）。
@@ -168,11 +260,11 @@ node scripts/build-dict.mjs
 ```powershell
 $self = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained"
 $env:PATH = "$self;$env:USERPROFILE\.cargo\bin;$env:PATH"
-cd capy-zh-overlay
+cd win-screen-translator
 cargo build --release
 ```
 
-产物：`target\release\capy-zh-overlay.exe`（release 为 Windows 子系统、无控制台窗口，已复制一份到 `dist\capy-zh-overlay.exe`）。
+产物：`target\release\win-screen-translator.exe`（release 为 Windows 子系统、无控制台窗口，已复制一份到 `dist\win-screen-translator.exe`）。
 
 ### 本机构建环境说明
 
@@ -180,46 +272,45 @@ cargo build --release
 - 本机 rustup 1.100 的 `x86_64-pc-windows-gnu` 自带的 `self-contained` 目录默认缺少 GNU `as.exe`，导致 `windows-*` crate 的 raw-dylib 导入库生成失败（`dlltool: CreateProcess`）。已从 MSYS2 的 `mingw-w64-x86_64-binutils 2.47` 提取 `as.exe` 放到上述 `self-contained\as.exe`（与 `dlltool.exe` 同目录）。换机器构建时：要么安装 MSVC 生成工具改用 `x86_64-pc-windows-msvc`，要么同样补一个 GNU `as.exe` 到该目录。
 - 运行期不需要 Rust、MinGW 或任何额外 DLL；exe 是独立可执行文件。
 
-## 本机实测记录（Windows 11 Pro 26300，150% DPI，物理屏幕 1920×1080）
+## 本机实测记录（0.2.0，Windows 11 Pro 26300，150% DPI，1920×1080）
 
-- **Capy 桌面端实测**：`PrintWindow` 捕获 1920×1008 约 18–21 ms；Windows OCR 识别器为 `zh-Hans-CN`（系统未装 en-US OCR 包，但可识别英文），识别 46–49 行约 222–297 ms；词典/正则路径约 170–260 ms，生成 27–28 个中文覆盖块（船长、新建船长、线程、完成设置、连接 GitHub、提交你的第一个 PR、初始化环境、连接 Slack 或 Linear、探索了 N 个文件、思考了 N 秒、耗时 N 分 N 秒、使用 DeepSeek V4.1 Flash 和 Gemini 4 Neon 构建、询问任何问题，使用 @ 提及，使用 / 输入命令、11200 万 tokens 等）。
-- **说明文字与样式实测**（release 版，模拟 Capy Settings 的深色测试窗口，含长说明句、侧栏标签、按钮和 WinForms ToolTip）：
-  - `PrintWindow` 捕获 1656×1021 约 58–85 ms，OCR 15 行约 97–151 ms；14 个补丁端到端约 170–250 ms（说明文字命中词典/相似行匹配，无需等待网络）；
-  - 侧栏 `General / Referrals / Experiments / Integrations / API / Import / Agent / Input` 均翻译为中文；说明文字 `Manage how Capy looks and behaves on this device.`、`Where a preview link opens on a plain click; modifier clicks always use the system browser`、`Choose how links open when you click them in a preview.`、`This setting only affects the desktop app. Changes are saved automatically.` 均翻译为中文；
-  - 截图确认译文块无边框、直角、常规字重，前景色保留原灰色，背景色与原深色面板融合，不再出现圆角卡片/描边。
-- **输入框排除实测**：
-  - 在测试窗口中放置一个包含英文 `This is typed text in the input box` 的 TextBox，UIA 找到 1 个 Edit 控件；OCR 识别到 3 行，其中输入框行被跳过（`fixed.json` 中为空），只生成说明文字和按钮 2 个补丁；
-  - 通过 `WM_SETTEXT` 把输入框内容改为 `Typing new text here` 后，自动模式没有触发重翻（输入框区域已从指纹排除），浮层补丁保持不变；
-  - Capy 主窗口实测 UIA 找到 1 个 `Edit [Message]` 控件，输入框占位文字 `Ask anything, @ to mention, / for commands` 不再被翻译。
-- **Tooltip 实测**：
-  - 鼠标悬浮按钮后，自动模式检测到 `page changed`，捕获 18 行（含 tooltip 文本），生成 17 个补丁，约 220–250 ms；
-  - tooltip 被 OCR 误识为 `Where a pre•ae•••v link opens on 3 plain click: modifier clicks always use the system brows`，经 OCR 修复 + 相似行匹配后仍得到正确译文「预览链接在普通点击时的打开方式；按住修饰键点击始终使用系统浏览器」；
-  - 译文块扩展到整个 tooltip 区域并覆盖原英文，背景采样为 tooltip 浅黄色；鼠标移开后自动检测到 `page changed`，tooltip 补丁消失，恢复 14 个补丁。
-- **浮窗按钮与自动翻译实测**（release 版，两个测试窗口）：
-  - 浮窗按钮显示在右下角（160×44 物理像素），点击后切换为蓝色「自动翻译 开」，点击/拖动不抢焦点（前台窗口句柄保持不变）；
-  - 开启后自动翻译当前窗口；修改窗口标题并新增内容后自动检测到 `window title changed` / `page changed` 并重新翻译；切换到另一个窗口后自动隐藏旧浮层并翻译新窗口；
-  - 再次点击按钮关闭自动翻译后浮层隐藏，继续修改页面不再触发自动翻译；拖动按钮位置并写入 `state.json`。
-- **窗口样式实测**：`layered=True transparent=True noactivate=True toolwindow=True topmost=True`，前台窗口句柄和焦点保持不变；切换前台窗口/目标窗口变化时自动隐藏。
+- **Capy 桌面端**：`PrintWindow` 捕获 1557×885 约 12–15 ms；Windows OCR 识别 33–34 行约 160–176 ms；自动翻译生成 19 个中文覆盖块（船长、新建船长、线程、完成设置、提交你的第一个 PR、初始化环境、连接 Slack 或 Linear、使用 Capy 发送 PR、已工作 N 分 N 秒、思考了 N 秒、探索了 N 个文件、N 万 tokens 等）；输入框占位文字 `Ask anything, @ to mention, / for commands` 被 UIA 排除，不翻译。
+- **Microsoft Edge 浏览器**：本地英文测试页无需扩展，`PrintWindow` 捕获 1898×1009 约 30–37 ms；OCR 17–20 行约 144–166 ms；生成 8–10 个中文覆盖块（标题、说明段落、按钮「打开设置 / 开始翻译 / 了解更多」等）；截图见 `docs/screenshot-browser.png`。
+- **Google Translate 兜底**：本机 MyMemory 匿名配额已用尽（返回 429），`mt_provider="auto"` 自动使用 Google 免费端点成功翻译说明文字/长句（例如 `This sentence is not in the built-in dictionary and should be translated online.` → 「这句话内置词典中没有，需要在线翻译。」）；首次请求约 0.9–1.4 s，后续命中缓存约 0.2 s。
+- **自定义词典**：在 `custom-dict.json` 添加 `"Custom Test Label": "自定义测试标签"` 后，测试窗口该行由 Google 译文「定制测试标签」变为自定义译文「自定义测试标签」；日志显示 `custom dictionary loaded: 1 entries`。
+- **排除应用**：`exclude_apps=["powershell.exe"]` 时，前台测试窗口不触发自动翻译，浮层保持隐藏。
+- **隐藏浮窗按钮**：`show_button=false` 时按钮窗口 `WinScreenTranslatorButtonWindow` 可见性为 `False`，浮层仍可正常翻译；托盘菜单可重新显示。
+- **OCR 语言选择**：本机仅安装 `zh-Hans-CN`；`ocr_language="auto"` 选择 `zh-Hans-CN`；指定 `"en-US"` 时记录不可用并自动回退到 `zh-Hans-CN`，翻译不受影响。
+- **命名迁移**：旧数据目录 `%LOCALAPPDATA%\capy-zh-overlay\` 自动迁移为 `%LOCALAPPDATA%\win-screen-translator\`；启动项 `CapyZhOverlay` 被删除并写入 `WinScreenTranslator`（指向 `win-screen-translator.exe --watch`）；旧配置/状态/缓存保留。
+- **窗口样式**：`layered=True transparent=True noactivate=True toolwindow=True topmost=True`，前台窗口句柄和焦点保持不变；切换前台窗口/目标窗口变化时自动隐藏。
 - 注意：`WinHttpOpen` 使用 `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` 在本机返回 `ERROR_INVALID_PARAMETER(87)`，代码会自动回退到直连（`WINHTTP_ACCESS_TYPE_NO_PROXY`）并在本次运行中缓存直连模式，日志中只提示一次，属正常现象。
 
 ## 已知限制
 
-- **OCR 准确率限制**：系统只安装了 `zh-Hans-CN` OCR 语言包，对很淡的灰色小字（如 agent 操作状态行、部分说明文字）可能整行漏识或把英文词认错（例如 `preview` → `pre•ae•••v`、`a` → `3`、`the` → `廿`）；虽然 OCR 修复 + 相似行匹配能纠正不少已知文案，但未知长句的机翻质量仍受 OCR 原文影响。彩色按钮文字已通过区域补偿改善，但非常规形状/渐变背景的按钮仍可能漏识。安装 en-US OCR 语言包可能改善，后续也可换 RapidOCR/PaddleOCR ONNX。
-- **长句机翻质量**：说明文字/长句通过 MyMemory 逐行翻译，中文语序和术语可能不够自然；已知 Capy 文案优先走词典/相似行匹配，质量更好。MyMemory 匿名免费配额有限（约 5000 字符/天），配额用尽后会暂停机翻；可在 `config.json` 填 `mt_email` 提高配额，或设 `translate_sentences=false` 只翻 UI 标签。
+- **OCR 准确率限制**：系统只安装了 `zh-Hans-CN` OCR 语言包时，对很淡的灰色小字（如 agent 操作状态行、部分说明文字）可能整行漏识或把英文词认错（例如 `preview` → `pre•ae•••v`、`a` → `3`、`the` → `廿`）；虽然 OCR 修复 + 相似行匹配能纠正不少已知文案，但未知长句的机翻质量仍受 OCR 原文影响。安装 `en-US` OCR 语言包可改善英文识别；彩色按钮文字已通过区域补偿改善，但非常规形状/渐变背景的按钮仍可能漏识。
+- **长句机翻质量**：说明文字/长句通过 Google / MyMemory 逐行翻译，中文语序和术语可能不够自然；已知 Capy 文案优先走词典/相似行匹配，质量更好。Google 免费端点是**非官方、无 key** 接口，可能被限流、封锁或变更；MyMemory 匿名免费配额有限（约 5000 字符/天），配额用尽后会暂停该服务。可在 `config.json` 填 `mt_email` 提高 MyMemory 配额，或设 `mt_provider="off"` / `translate_sentences=false` 只翻 UI 标签。
 - **弹窗捕获范围**：只合成**同进程**、z-order 在目标窗口之上、可见的顶层弹窗（tooltip、菜单、popup）。其他进程的悬浮窗/输入法候选窗/系统通知不会被捕获；`PrintWindow` 对某些 GPU/DRM 窗口可能返回空白，此时回退到屏幕 `BitBlt`，如果目标被其他窗口遮挡，回退截图会包含遮挡内容。
-- **输入框排除依赖 UIA**：通过 UI Automation 的 Edit 控件矩形跳过输入框；如果某个应用不暴露 UIA 树或把输入框实现为非 Edit 控件，输入框内的文字仍可能被 OCR 翻译。Capy 桌面端实测会暴露 `Edit [Message]`，可正常排除。UIA 查询在翻译线程中执行，通常增加几十毫秒；查询失败时自动跳过，不影响其他翻译。
+- **输入框排除依赖 UIA**：通过 UI Automation 的 Edit 控件矩形跳过输入框；如果某个应用不暴露 UIA 树或把输入框实现为非 Edit 控件，输入框内的文字仍可能被 OCR 翻译。Capy 桌面端实测会暴露 `Edit [Message]`，可正常排除；部分浏览器/网页输入框可能无法完全排除。
 - 浮层背景是采样纯色块，遇到渐变、图片或半透明背景可能有轻微色差；长译文会缩小字号并用省略号截断。
-- 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、其他显示器上的窗口；窗口移动/缩放后自动隐藏，需要重新触发。
-- 自动翻译每约 350–400 ms 轮询一次，`PrintWindow` 捕获约 18–85 ms/次，会有少量 CPU 占用；变化检测基于粗粒度指纹，极小区域的变化可能低于阈值。
-- 浮窗按钮始终置顶显示，暂不支持隐藏按钮（退出程序即可）；托盘图标使用系统信息图标，Windows 11 可能将其收进 `^` 溢出区。
-- 开启「随 Capy 启动」时，退出浮层（退出热键/菜单「退出」）只会结束浮层窗口，后台守护进程仍会保留，以便下次 Capy 启动时重新拉起浮层；如需彻底退出，请先在右键菜单取消「随 Capy 启动」，再退出浮层，或在任务管理器结束 `capy-zh-overlay.exe`。
-- 修改 `config.json` 后需要重启程序生效；暂未做设置窗口和开机自启。
+- 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口；窗口移动/缩放后自动隐藏，需要重新触发。
+- 自动翻译每约 350–400 ms 轮询一次，`PrintWindow` 捕获约 12–85 ms/次，会有少量 CPU 占用；变化检测基于粗粒度指纹，极小区域的变化可能低于阈值。
+- 浮窗按钮可通过 `show_button=false` 或托盘菜单隐藏；隐藏后仍可用热键和托盘菜单。托盘图标使用系统信息图标，Windows 11 可能将其收进 `^` 溢出区。
+- 开启「随目标应用启动」时，退出浮层（退出热键/菜单「退出」）只会结束浮层窗口，后台守护进程仍会保留，以便下次目标应用启动时重新拉起浮层；如需彻底退出，请先在右键菜单取消「随目标应用启动」，再退出浮层，或在任务管理器结束 `win-screen-translator.exe`。
+- 修改 `config.json` 后需要重启程序生效；暂未做图形化设置窗口和开机自启（跟随目标应用启动通过当前用户启动项实现）。
 - 配置的翻译热键若全部被其他程序占用会导致启动失败（release 版本弹窗提示，详情看 `overlay.log`）。
+- 未做代码签名；部分安全软件可能对全局热键/窗口捕获/启动项写入进行提示。
+
+## 隐私说明
+
+- 本工具不收集、不上传任何个人数据，没有自建服务器。
+- OCR、词典、正则、OCR 修复全部在本机完成；只有开启在线机翻时，未命中词典/自定义词典的英文短句或长句会发送给 Google Translate 或 MyMemory 的公开接口。
+- 翻译缓存、配置、状态只保存在本机 `%LOCALAPPDATA%\win-screen-translator\`。
+- 设置 `SCREEN_ZH_OVERLAY_DEBUG_DIR` 会输出屏幕截图和 OCR 原文到指定目录，**包含隐私内容**，排障后请及时删除。
 
 ## 后续路线
 
-1. 设置窗口（可视化改热键、透明度、开机自启、说明文字机翻开关、MyMemory 邮箱、离线模式开关）与自定义托盘/浮窗图标。
-2. 更智能的自动模式：按窗口/区域增量 OCR、脏区重绘、滚动跟随、窗口移动时浮层跟随。
-3. 识别率：优先尝试 en-US OCR 包，或集成 RapidOCR ONNX 本地模型；对已知文案继续扩充词典/相似行匹配。
-4. UIA 辅助：用控件位置/名称校验 OCR 框，过滤聊天正文与代码块，降低误翻。
-5. 多显示器、窗口遮挡、权限提升窗口与安装包/签名。
+- 可选接入 DeepL / OpenAI 兼容 LLM 翻译（需要用户自备 API Key）。
+- 图形化设置窗口与配置热重载。
+- 更完善的浏览器/网页输入框排除、多显示器/混合 DPI 测试。
+- 可选 Windows Graphics Capture 捕获路径，改善部分 GPU/DRM 窗口兼容性。
+- 截图/选区翻译、剪贴板翻译等更多使用方式。

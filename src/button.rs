@@ -64,7 +64,7 @@ impl FloatingButton {
     pub fn create(saved_x: Option<i32>, saved_y: Option<i32>, on: bool, font_px: i32) -> Result<Self> {
         unsafe {
             let hinstance = GetModuleHandleW(None)?;
-            let class_name = w!("CapyZhButtonWindow");
+            let class_name = w!("WinScreenTranslatorButtonWindow");
             let wc = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(button_wnd_proc),
@@ -88,7 +88,7 @@ impl FloatingButton {
             let hwnd = CreateWindowExW(
                 ex_style,
                 class_name,
-                w!("Capy 自动翻译"),
+                w!("Windows 屏幕翻译"),
                 WS_POPUP,
                 0,
                 0,

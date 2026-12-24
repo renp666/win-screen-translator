@@ -58,7 +58,7 @@ impl Overlay {
     pub fn create() -> Result<Self> {
         unsafe {
             let hinstance = GetModuleHandleW(None)?;
-            let class_name = w!("CapyZhOverlayWindow");
+            let class_name = w!("WinScreenTranslatorOverlayWindow");
             let wc = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(overlay_wnd_proc),
@@ -82,7 +82,7 @@ impl Overlay {
             let hwnd = CreateWindowExW(
                 ex_style,
                 class_name,
-                w!("Capy 中文浮层"),
+                w!("Windows 屏幕翻译"),
                 WS_POPUP,
                 0,
                 0,

@@ -2,6 +2,7 @@ use crate::capture::Image;
 use crate::util;
 use anyhow::{anyhow, bail, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use windows::core::{HSTRING, Interface};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap};
@@ -205,24 +206,96 @@ fn crop_image(img: &Image, x: i32, y: i32, w: i32, h: i32) -> Image {
     Image { width: w, height: h, bgra }
 }
 
+static PREFERRED_LANGUAGE: OnceLock<String> = OnceLock::new();
+
+pub fn set_preferred_language(lang: &str) {
+    let _ = PREFERRED_LANGUAGE.set(lang.trim().to_string());
+}
+
+fn available_language_tags() -> Vec<String> {
+    let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() else {
+        return Vec::new();
+    };
+    let count = langs.Size().unwrap_or(0);
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        if let Ok(lang) = langs.GetAt(i) {
+            if let Ok(tag) = lang.LanguageTag() {
+                out.push(tag.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn try_create_engine(tag: &str) -> Result<OcrEngine> {
+    let lang = Language::CreateLanguage(&HSTRING::from(tag))?;
+    Ok(OcrEngine::TryCreateFromLanguage(&lang)?)
+}
+
+fn create_engine(preferred: &str) -> Result<OcrEngine> {
+    let available = available_language_tags();
+    static AVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
+    if !AVAILABLE_LOGGED.swap(true, Ordering::Relaxed) {
+        util::log_line(&format!(
+            "OCR available languages: {}",
+            if available.is_empty() {
+                "(none)".to_string()
+            } else {
+                available.join(", ")
+            }
+        ));
+    }
+    let preferred = preferred.trim();
+    if !preferred.is_empty() && !preferred.eq_ignore_ascii_case("auto") {
+        if available.iter().any(|tag| tag.eq_ignore_ascii_case(preferred)) {
+            match try_create_engine(preferred) {
+                Ok(engine) => return Ok(engine),
+                Err(e) => util::log_line(&format!(
+                    "OCR language '{preferred}' unavailable ({e}); falling back to auto selection"
+                )),
+            }
+        } else {
+            util::log_line(&format!(
+                "OCR language '{preferred}' not installed; falling back to auto selection"
+            ));
+        }
+    }
+    for candidate in ["en-US", "en-GB", "zh-Hans-CN", "zh-CN"] {
+        if available.iter().any(|tag| tag.eq_ignore_ascii_case(candidate)) {
+            if let Ok(engine) = try_create_engine(candidate) {
+                return Ok(engine);
+            }
+        }
+    }
+    OcrEngine::TryCreateFromUserProfileLanguages().or_else(|_| try_create_engine("zh-Hans-CN"))
+}
+
 pub fn recognize(image: &Image) -> Result<Vec<OcrLine>> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
 
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages().or_else(|_| {
-            let lang = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN"))?;
-            OcrEngine::TryCreateFromLanguage(&lang)
-        });
-        let engine = match engine {
+        let preferred = PREFERRED_LANGUAGE
+            .get()
+            .map(|s| s.as_str())
+            .unwrap_or("auto");
+        let engine = match create_engine(preferred) {
             Ok(e) => e,
-            Err(e) => return Err(anyhow!("无法创建 Windows OCR 引擎（请安装 en-US 或 zh-CN 语言/OCR 组件）: {e}")),
+            Err(e) => {
+                return Err(anyhow!(
+                    "无法创建 Windows OCR 引擎（请安装 en-US 或 zh-Hans-CN 的 OCR 语言包）: {e}"
+                ))
+            }
         };
         static LANG_LOGGED: AtomicBool = AtomicBool::new(false);
         if !LANG_LOGGED.swap(true, Ordering::Relaxed) {
             if let Ok(lang) = engine.RecognizerLanguage() {
                 if let Ok(tag) = lang.LanguageTag() {
-                    util::log_line(&format!("OCR recognizer language: {}", tag));
+                    util::log_line(&format!(
+                        "OCR recognizer language: {} (preferred: {})",
+                        tag, preferred
+                    ));
                 }
             }
         }

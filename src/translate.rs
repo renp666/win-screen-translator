@@ -24,10 +24,39 @@ impl Drop for WinHttpHandle {
     }
 }
 
+#[derive(Clone)]
 enum MtReply {
     Ok(String),
     NoMatch,
     Quota,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    Auto,
+    Google,
+    MyMemory,
+    Off,
+}
+
+impl Provider {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "google" | "g" => Provider::Google,
+            "mymemory" | "my-memory" | "memory" => Provider::MyMemory,
+            "off" | "none" | "disabled" | "false" => Provider::Off,
+            _ => Provider::Auto,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Provider::Auto => "auto (Google -> MyMemory)",
+            Provider::Google => "google",
+            Provider::MyMemory => "mymemory",
+            Provider::Off => "off",
+        }
+    }
 }
 
 pub struct Translator {
@@ -35,7 +64,9 @@ pub struct Translator {
     cache: HashMap<String, String>,
     dirty: bool,
     mt_enabled: bool,
-    mt_failures: u32,
+    provider: Provider,
+    google_failures: u32,
+    mymemory_failures: u32,
     translate_sentences: bool,
     mt_email: String,
 }
@@ -47,24 +78,47 @@ impl Translator {
             .ok()
             .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
             .unwrap_or_default();
-        let mt_enabled = std::env::var("CAPY_ZH_MT").map(|v| v != "0").unwrap_or(true);
+        let mt_enabled = util::env_var_any(&["SCREEN_ZH_MT", "CAPY_ZH_MT"])
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        let provider_raw = util::env_var_any(&["SCREEN_ZH_MT_PROVIDER", "CAPY_ZH_MT_PROVIDER"])
+            .unwrap_or_else(|| cfg.mt_provider.clone());
+        let provider = Provider::parse(&provider_raw);
         Self {
             cache_path,
             cache,
             dirty: false,
             mt_enabled,
-            mt_failures: 0,
+            provider,
+            google_failures: 0,
+            mymemory_failures: 0,
             translate_sentences: cfg.translate_sentences,
             mt_email: cfg.mt_email.trim().to_string(),
         }
     }
 
     pub fn mt_enabled(&self) -> bool {
-        self.mt_enabled
+        self.mt_enabled && self.provider != Provider::Off
+    }
+
+    pub fn provider_label(&self) -> &'static str {
+        self.provider.label()
     }
 
     pub fn translate_sentences(&self) -> bool {
         self.translate_sentences
+    }
+
+    fn mt_available(&self) -> bool {
+        if !self.mt_enabled {
+            return false;
+        }
+        match self.provider {
+            Provider::Off => false,
+            Provider::Google => self.google_failures < 3,
+            Provider::MyMemory => self.mymemory_failures < 3,
+            Provider::Auto => self.google_failures < 3 || self.mymemory_failures < 3,
+        }
     }
 
     pub fn translate_lines(&mut self, raw_lines: &[String]) -> Vec<Option<String>> {
@@ -88,8 +142,7 @@ impl Translator {
                 results[i] = Some(t.clone());
                 continue;
             }
-            if self.mt_enabled
-                && self.mt_failures < 3
+            if self.mt_available()
                 && (looks_like_ui_label(&core) || (self.translate_sentences && looks_like_sentence(&core)))
             {
                 if let Some(&idx) = pending_index.get(&core) {
@@ -104,35 +157,91 @@ impl Translator {
             return results;
         }
         let queries: Vec<String> = pending.iter().map(|(c, _)| c.clone()).collect();
-        let replies = query_mymemory_batch(&queries, &self.mt_email);
-        let mut quota_hit = false;
-        let mut failures = 0u32;
-        for ((core, indices), reply) in pending.into_iter().zip(replies.into_iter()) {
-            match reply {
-                Some(Ok(MtReply::Ok(t))) => {
-                    self.cache.insert(core.clone(), t.clone());
-                    self.dirty = true;
-                    for i in indices {
-                        results[i] = Some(t.clone());
+        let mut replies: Vec<Option<Result<MtReply>>> = (0..queries.len()).map(|_| None).collect();
+        let mut unresolved: Vec<usize> = (0..queries.len()).collect();
+
+        if self.mt_enabled {
+            let try_google = matches!(self.provider, Provider::Auto | Provider::Google)
+                && self.google_failures < 3;
+            if try_google && !unresolved.is_empty() {
+                let sub_queries: Vec<String> = unresolved.iter().map(|&i| queries[i].clone()).collect();
+                let sub_replies = query_google_batch(&sub_queries);
+                let mut quota = false;
+                let mut failures = 0u32;
+                let mut next_unresolved = Vec::new();
+                for (pos, &orig) in unresolved.iter().enumerate() {
+                    match sub_replies.get(pos).and_then(|r| r.as_ref()) {
+                        Some(Ok(MtReply::Ok(t))) => {
+                            replies[orig] = Some(Ok(MtReply::Ok(t.clone())));
+                        }
+                        Some(Ok(MtReply::NoMatch)) | None => next_unresolved.push(orig),
+                        Some(Ok(MtReply::Quota)) => {
+                            quota = true;
+                            next_unresolved.push(orig);
+                        }
+                        Some(Err(e)) => {
+                            failures += 1;
+                            if failures == 1 {
+                                util::log_line(&format!("Google Translate request failed: {e:#}"));
+                            }
+                            next_unresolved.push(orig);
+                        }
                     }
                 }
-                Some(Ok(MtReply::NoMatch)) | None => {}
-                Some(Ok(MtReply::Quota)) => {
-                    quota_hit = true;
+                if quota {
+                    self.google_failures = 3;
+                    util::log_line("Google Translate quota/blocked; paused for this session");
+                } else if failures > 0 {
+                    self.google_failures = self.google_failures.saturating_add(failures);
+                    if self.google_failures >= 3 {
+                        util::log_line("Google Translate repeated failures; paused for this session");
+                    }
                 }
-                Some(Err(e)) => {
-                    failures += 1;
-                    util::log_line(&format!("MyMemory request failed: {e:#}"));
+                unresolved = next_unresolved;
+            }
+
+            let try_mymemory = matches!(self.provider, Provider::Auto | Provider::MyMemory)
+                && self.mymemory_failures < 3
+                && !unresolved.is_empty();
+            if try_mymemory {
+                let sub_queries: Vec<String> = unresolved.iter().map(|&i| queries[i].clone()).collect();
+                let sub_replies = query_mymemory_batch(&sub_queries, &self.mt_email);
+                let mut quota = false;
+                let mut failures = 0u32;
+                for (pos, &orig) in unresolved.iter().enumerate() {
+                    match sub_replies.get(pos).and_then(|r| r.as_ref()) {
+                        Some(Ok(MtReply::Ok(t))) => {
+                            replies[orig] = Some(Ok(MtReply::Ok(t.clone())));
+                        }
+                        Some(Ok(MtReply::NoMatch)) | None => {}
+                        Some(Ok(MtReply::Quota)) => quota = true,
+                        Some(Err(e)) => {
+                            failures += 1;
+                            if failures == 1 {
+                                util::log_line(&format!("MyMemory request failed: {e:#}"));
+                            }
+                        }
+                    }
+                }
+                if quota {
+                    self.mymemory_failures = 3;
+                    util::log_line("MyMemory quota/bad response; paused for this session");
+                } else if failures > 0 {
+                    self.mymemory_failures = self.mymemory_failures.saturating_add(failures);
+                    if self.mymemory_failures >= 3 {
+                        util::log_line("MyMemory repeated failures; paused for this session");
+                    }
                 }
             }
         }
-        if quota_hit {
-            self.mt_failures = 3;
-            util::log_line("MyMemory quota/bad response; machine fallback paused for this session");
-        } else if failures > 0 {
-            self.mt_failures = self.mt_failures.saturating_add(failures);
-            if self.mt_failures >= 3 {
-                util::log_line("MyMemory repeated failures; machine fallback paused for this session");
+
+        for ((core, indices), reply) in pending.into_iter().zip(replies.into_iter()) {
+            if let Some(Ok(MtReply::Ok(t))) = reply {
+                self.cache.insert(core.clone(), t.clone());
+                self.dirty = true;
+                for i in indices {
+                    results[i] = Some(t.clone());
+                }
             }
         }
         results
@@ -315,7 +424,10 @@ fn looks_like_sentence(core: &str) -> bool {
     ratio >= 0.55
 }
 
-fn query_mymemory_batch(queries: &[String], email: &str) -> Vec<Option<Result<MtReply>>> {
+fn query_batch<F>(queries: &[String], query: F) -> Vec<Option<Result<MtReply>>>
+where
+    F: Fn(&str) -> Result<MtReply> + Sync,
+{
     if queries.is_empty() {
         return Vec::new();
     }
@@ -343,7 +455,7 @@ fn query_mymemory_batch(queries: &[String], email: &str) -> Vec<Option<Result<Mt
                 let Some((idx, text)) = item else {
                     break;
                 };
-                let reply = query_mymemory(&text, email);
+                let reply = query(&text);
                 match &reply {
                     Ok(MtReply::Quota) => stop.store(true, Ordering::Relaxed),
                     Err(_) => {
@@ -363,6 +475,14 @@ fn query_mymemory_batch(queries: &[String], email: &str) -> Vec<Option<Result<Mt
         results[idx] = Some(reply);
     }
     results
+}
+
+fn query_google_batch(queries: &[String]) -> Vec<Option<Result<MtReply>>> {
+    query_batch(queries, query_google)
+}
+
+fn query_mymemory_batch(queries: &[String], email: &str) -> Vec<Option<Result<MtReply>>> {
+    query_batch(queries, |text| query_mymemory(text, email))
 }
 
 fn percent_encode(text: &str) -> String {
@@ -392,22 +512,29 @@ fn decode_entities(text: &str) -> String {
 
 fn looks_bad_text(text: &str) -> bool {
     let upper = text.to_uppercase();
-    ["MYMEMORY WARNING", "INVALID SOURCE LANGUAGE", "INVALID LANGUAGE PAIR", "PLEASE SELECT TWO DISTINCT", "QUERY LENGTH LIMIT"]
-        .iter()
-        .any(|needle| upper.contains(needle))
+    [
+        "MYMEMORY WARNING",
+        "INVALID SOURCE LANGUAGE",
+        "INVALID LANGUAGE PAIR",
+        "PLEASE SELECT TWO DISTINCT",
+        "QUERY LENGTH LIMIT",
+        "YOU USED ALL AVAILABLE FREE TRANSLATIONS",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
 }
 
-fn query_mymemory(text: &str, email: &str) -> Result<MtReply> {
+fn http_get(host: &str, path: &str) -> Result<(u32, Vec<u8>)> {
     static DIRECT_ONLY: AtomicBool = AtomicBool::new(false);
     static PROXY_WARNED: AtomicBool = AtomicBool::new(false);
-    let mut path = format!("/get?q={}&langpair=en%7Czh-CN", percent_encode(text));
-    if !email.is_empty() && email.contains('@') {
-        path.push_str("&de=");
-        path.push_str(&percent_encode(email));
-    }
-    let path_w = wide_null(&path);
+    let agent_w = wide_null("WinScreenTranslator/0.2");
+    let host_w = wide_null(host);
+    let path_w = wide_null(path);
+    let verb_w = wide_null("GET");
+    let headers_w = wide_null(
+        "Accept: application/json\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\r\n",
+    );
     unsafe {
-        let agent_w = wide_null("CapyZhOverlay/0.1");
         let direct_only = DIRECT_ONLY.load(Ordering::Relaxed);
         let mut raw_session = if direct_only {
             std::ptr::null_mut()
@@ -446,14 +573,12 @@ fn query_mymemory(text: &str, email: &str) -> Result<MtReply> {
         if session.0.is_null() {
             return Err(anyhow!("WinHttpOpen failed"));
         }
-        let _ = WinHttpSetTimeouts(session.0, 3000, 4000, 4000, 6000);
+        let _ = WinHttpSetTimeouts(session.0, 3000, 4000, 4000, 8000);
 
-        let host_w = wide_null("api.mymemory.translated.net");
         let connect = WinHttpHandle(WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), 443, 0));
         if connect.0.is_null() {
             return Err(anyhow!("WinHttpConnect failed"));
         }
-        let verb_w = wide_null("GET");
         let request = WinHttpHandle(WinHttpOpenRequest(
             connect.0,
             PCWSTR(verb_w.as_ptr()),
@@ -466,6 +591,11 @@ fn query_mymemory(text: &str, email: &str) -> Result<MtReply> {
         if request.0.is_null() {
             return Err(anyhow!("WinHttpOpenRequest failed"));
         }
+        let _ = WinHttpAddRequestHeaders(
+            request.0,
+            &headers_w[..headers_w.len() - 1],
+            WINHTTP_ADDREQ_FLAG_ADD,
+        );
 
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| anyhow!("WinHttpSendRequest: {e}"))?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| anyhow!("WinHttpReceiveResponse: {e}"))?;
@@ -480,12 +610,6 @@ fn query_mymemory(text: &str, email: &str) -> Result<MtReply> {
             &mut status_len,
             std::ptr::null_mut(),
         );
-        if status == 429 {
-            return Ok(MtReply::Quota);
-        }
-        if status != 200 {
-            return Err(anyhow!("HTTP status {status}"));
-        }
 
         let mut body: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 8192];
@@ -504,35 +628,83 @@ fn query_mymemory(text: &str, email: &str) -> Result<MtReply> {
                 break;
             }
             body.extend_from_slice(&chunk[..read as usize]);
-            if body.len() > 256 * 1024 {
+            if body.len() > 512 * 1024 {
                 break;
             }
         }
-        if body.is_empty() {
+        if body.is_empty() && status == 200 {
             return Err(anyhow!("empty response body"));
         }
-
-        let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| anyhow!("bad JSON: {e}"))?;
-        if value.get("quotaFinished").and_then(|v| v.as_bool()) == Some(true) {
-            return Ok(MtReply::Quota);
-        }
-        if let Some(s) = value.get("responseStatus").and_then(|v| v.as_u64()) {
-            if s != 200 {
-                return Ok(MtReply::Quota);
-            }
-        }
-        let translated = value
-            .pointer("/responseData/translatedText")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if translated.is_empty() || translated.eq_ignore_ascii_case(text) {
-            return Ok(MtReply::NoMatch);
-        }
-        let translated = decode_entities(translated);
-        if looks_bad_text(&translated) {
-            return Ok(MtReply::Quota);
-        }
-        Ok(MtReply::Ok(translated))
+        Ok((status, body))
     }
+}
+
+fn query_google(text: &str) -> Result<MtReply> {
+    let path = format!(
+        "/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q={}",
+        percent_encode(text)
+    );
+    let (status, body) = http_get("translate.googleapis.com", &path)?;
+    if status == 429 || status == 403 {
+        return Ok(MtReply::Quota);
+    }
+    if status != 200 {
+        return Err(anyhow!("HTTP status {status}"));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| anyhow!("bad JSON: {e}"))?;
+    let segments = value
+        .get(0)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("unexpected Google response"))?;
+    let mut out = String::new();
+    for segment in segments {
+        if let Some(part) = segment.as_array().and_then(|a| a.get(0)).and_then(|v| v.as_str()) {
+            out.push_str(part);
+        }
+    }
+    let translated = decode_entities(out.trim());
+    if translated.is_empty() || translated.eq_ignore_ascii_case(text) {
+        return Ok(MtReply::NoMatch);
+    }
+    if looks_bad_text(&translated) {
+        return Ok(MtReply::Quota);
+    }
+    Ok(MtReply::Ok(translated))
+}
+
+fn query_mymemory(text: &str, email: &str) -> Result<MtReply> {
+    let mut path = format!("/get?q={}&langpair=en%7Czh-CN", percent_encode(text));
+    if !email.is_empty() && email.contains('@') {
+        path.push_str("&de=");
+        path.push_str(&percent_encode(email));
+    }
+    let (status, body) = http_get("api.mymemory.translated.net", &path)?;
+    if status == 429 {
+        return Ok(MtReply::Quota);
+    }
+    if status != 200 {
+        return Err(anyhow!("HTTP status {status}"));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|e| anyhow!("bad JSON: {e}"))?;
+    if value.get("quotaFinished").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok(MtReply::Quota);
+    }
+    if let Some(s) = value.get("responseStatus").and_then(|v| v.as_u64()) {
+        if s != 200 {
+            return Ok(MtReply::Quota);
+        }
+    }
+    let translated = value
+        .pointer("/responseData/translatedText")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if translated.is_empty() || translated.eq_ignore_ascii_case(text) {
+        return Ok(MtReply::NoMatch);
+    }
+    let translated = decode_entities(translated);
+    if looks_bad_text(&translated) {
+        return Ok(MtReply::Quota);
+    }
+    Ok(MtReply::Ok(translated))
 }

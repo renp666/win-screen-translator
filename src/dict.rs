@@ -1,5 +1,7 @@
+use crate::util;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::sync::OnceLock;
 
 pub struct Dict {
@@ -76,8 +78,31 @@ impl Patterns {
 
 impl Dict {
     fn load() -> Self {
-        let raw: HashMap<String, String> =
+        let mut raw: HashMap<String, String> =
             serde_json::from_str(include_str!("../data/dict.json")).expect("built-in dict.json");
+        let custom_path = util::app_data_dir().join("custom-dict.json");
+        if custom_path.exists() {
+            match fs::read_to_string(&custom_path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
+            {
+                Some(custom) => {
+                    let mut count = 0usize;
+                    for (key, value) in custom {
+                        let key = key.trim().to_string();
+                        let value = value.trim().to_string();
+                        if !key.is_empty() && !value.is_empty() {
+                            raw.insert(key, value);
+                            count += 1;
+                        }
+                    }
+                    if count > 0 {
+                        util::log_line(&format!("custom dictionary loaded: {count} entries"));
+                    }
+                }
+                None => util::log_line("custom-dict.json is invalid; ignored"),
+            }
+        }
         let mut exact = HashMap::new();
         let mut lower = HashMap::new();
         let mut compact = HashMap::new();

@@ -1,3 +1,4 @@
+use crate::config;
 use crate::util;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -15,6 +16,8 @@ pub enum TrayCommand {
     Hide,
     ToggleAuto,
     ToggleFollowCapy,
+    ToggleButton,
+    EditConfig,
     OpenConfigDir,
     Quit,
 }
@@ -86,7 +89,7 @@ impl Drop for Tray {
     }
 }
 
-pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool) -> Option<TrayCommand> {
+pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool, show_button: bool) -> Option<TrayCommand> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("翻译当前窗口"));
@@ -94,9 +97,13 @@ pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool) -> Option<TrayCom
         let auto_label = if auto_on { "关闭自动翻译" } else { "开启自动翻译" };
         let auto_w: Vec<u16> = auto_label.encode_utf16().chain(std::iter::once(0)).collect();
         let _ = AppendMenuW(menu, MF_STRING, 3, PCWSTR(auto_w.as_ptr()));
-        let follow_flags = if follow_capy { MF_STRING | MF_CHECKED } else { MF_STRING };
-        let _ = AppendMenuW(menu, follow_flags, 4, w!("随 Capy 启动"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let follow_flags = if follow_capy { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let _ = AppendMenuW(menu, follow_flags, 4, w!("随目标应用启动"));
+        let button_flags = if show_button { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let _ = AppendMenuW(menu, button_flags, 7, w!("显示浮窗按钮"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 8, w!("编辑配置文件"));
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("打开配置目录"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 6, w!("退出"));
@@ -123,25 +130,35 @@ pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool) -> Option<TrayCom
             4 => Some(TrayCommand::ToggleFollowCapy),
             5 => Some(TrayCommand::OpenConfigDir),
             6 => Some(TrayCommand::Quit),
+            7 => Some(TrayCommand::ToggleButton),
+            8 => Some(TrayCommand::EditConfig),
             _ => None,
         }
     }
 }
 
-pub fn open_config_dir() {
-    let dir = util::app_data_dir();
-    let dir_w: Vec<u16> = dir.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+fn shell_open(path: &std::path::Path) {
+    let path_w: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let result = ShellExecuteW(
             None,
             w!("open"),
-            PCWSTR(dir_w.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
         if result.0 as isize <= 32 {
-            util::log_line(&format!("failed to open config dir: {}", dir.display()));
+            util::log_line(&format!("failed to open path: {}", path.display()));
         }
     }
+}
+
+pub fn open_config_dir() {
+    shell_open(&util::app_data_dir());
+}
+
+pub fn open_config_file() {
+    let _ = config::load_config();
+    shell_open(&config::config_path());
 }
