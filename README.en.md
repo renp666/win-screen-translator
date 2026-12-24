@@ -7,7 +7,7 @@
 ## Features
 
 - **OCR + dictionary + machine translation**: Windows built-in WinRT OCR, ~2,400 built-in UI terms, custom dictionary, regex rules, and Google/MyMemory fallback.
-- **Transparent overlay**: always-on-top, click-through, borderless overlay; sampled background/foreground colors and typography matched to the original UI.
+- **Transparent overlay**: always-on-top, click-through, borderless overlay; sampled background/foreground colors and typography matched to the original UI. Translation results are validated against the current frame before display, and stale overlays are hidden immediately on content changes to avoid Chinese/English overlap.
 - **Auto translation**: floating toggle button, tray menu, hotkeys, and automatic re-translation when the foreground window or page changes.
 - **Follow target apps**: Capy, Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, Quark, or any custom exe.
 - **Skip input fields**: UI Automation excludes Edit controls from OCR and fingerprinting.

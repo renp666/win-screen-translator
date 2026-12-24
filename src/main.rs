@@ -915,9 +915,16 @@ fn auto_tick(app: &mut App) {
                                 .as_ref()
                                 .map(|prev| auto::structure_change_stats(prev, &sfp))
                                 .unwrap_or((0, 0, 0, 0, 0, 0));
-                            util::log_line(&format!(
-                                "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff})"
-                            ));
+                            if app.overlay.visible() {
+                                app.overlay.hide();
+                                util::log_line(&format!(
+                                    "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff}); overlay hidden"
+                                ));
+                            } else {
+                                util::log_line(&format!(
+                                    "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff})"
+                                ));
+                            }
                         }
                     }
                     app.auto_fingerprint = Some(fp);
@@ -1126,6 +1133,12 @@ fn handle_ready(app: &mut App) {
             app.edit_rects = payload.edit_rects.clone();
             app.ai_rects = payload.ai_rects.clone();
             app.special_rects = payload.special_rects.clone();
+            if app.auto_mode && !check_auto_stability(app, &payload) {
+                app.overlay.hide();
+                app.auto_dirty = true;
+                app.auto_last_change = Some(Instant::now());
+                return;
+            }
             app.auto_structure_fingerprint = Some(payload.structure_fingerprint.clone());
             let cache_rect = (payload.screen_x, payload.screen_y, payload.width, payload.height);
             let cache_title = app.auto_title.clone().unwrap_or_default();
@@ -1143,9 +1156,6 @@ fn handle_ready(app: &mut App) {
             if payload.patches.is_empty() {
                 util::log_line("no translatable text found; overlay not shown");
                 app.overlay.hide();
-                if app.auto_mode {
-                    finish_auto_show(app, &payload);
-                }
                 return;
             }
             match app.overlay.show(&payload) {
@@ -1153,9 +1163,6 @@ fn handle_ready(app: &mut App) {
                     app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
                     app.button.raise();
                     util::log_line(&format!("overlay shown with {} patches", payload.patches.len()));
-                    if app.auto_mode {
-                        finish_auto_show(app, &payload);
-                    }
                 }
                 Err(e) => {
                     app.overlay.hide();
@@ -1174,9 +1181,9 @@ fn handle_ready(app: &mut App) {
     }
 }
 
-fn finish_auto_show(app: &mut App, payload: &OverlayPayload) {
+fn current_auto_fingerprints(app: &App, payload: &OverlayPayload) -> Option<(Vec<u8>, Vec<u64>)> {
     let target = hwnd_from_raw(payload.target_hwnd);
-    let current = capture::capture_window_client(target).ok().and_then(|cap| {
+    capture::capture_window_client(target).ok().and_then(|cap| {
         if cap.image.width < 16 || cap.image.height < 16 {
             return None;
         }
@@ -1202,7 +1209,11 @@ fn finish_auto_show(app: &mut App, payload: &OverlayPayload) {
             fp,
             auto::structure_fingerprint(&img, cap.x, cap.y, &struct_exclusions),
         ))
-    });
+    })
+}
+
+fn check_auto_stability(app: &mut App, payload: &OverlayPayload) -> bool {
+    let current = current_auto_fingerprints(app, payload);
     app.auto_last_change = Some(Instant::now());
     if let Some((cur_fp, cur_sfp)) = current {
         let structure_changed = auto::structure_changed(&payload.structure_fingerprint, &cur_sfp);
@@ -1217,18 +1228,21 @@ fn finish_auto_show(app: &mut App, payload: &OverlayPayload) {
         };
         app.auto_fingerprint = Some(cur_fp);
         app.auto_structure_fingerprint = Some(cur_sfp);
-        app.auto_dirty = structure_changed || color_ratio >= 0.12;
+        let changed = structure_changed || color_ratio >= 0.12;
+        app.auto_dirty = changed;
         if let Some((c4, c6, c8, c10, max_diff, cells)) = stats {
             util::log_line(&format!(
-                "auto: content changed during translation (cells {c4}/{c6}/{c8}/{c10} of {cells}, max diff {max_diff}); will retranslate"
+                "auto: content changed during translation (cells {c4}/{c6}/{c8}/{c10} of {cells}, max diff {max_diff}); result discarded, will retranslate"
             ));
         } else if color_ratio >= 0.12 {
-            util::log_line("auto: large color change during translation; will retranslate");
+            util::log_line("auto: large color change during translation; result discarded, will retranslate");
         }
+        !changed
     } else {
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
         app.auto_dirty = false;
+        true
     }
 }
 
