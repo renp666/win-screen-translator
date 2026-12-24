@@ -875,7 +875,11 @@ fn auto_tick(app: &mut App) {
                     let popup_rects = if app.ai_rects.is_empty() {
                         Vec::new()
                     } else {
-                        uia::popup_rects(target, (cap.x, cap.y, cap.image.width, cap.image.height))
+                        uia::popup_rects(
+                            target,
+                            (cap.x, cap.y, cap.image.width, cap.image.height),
+                            &app.ai_rects,
+                        )
                     };
                     if popup_rects != app.auto_popup_rects {
                         let popup_active = !popup_rects.is_empty();
@@ -1228,7 +1232,11 @@ fn current_auto_fingerprints(
         let popup_rects = if payload.ai_rects.is_empty() {
             Vec::new()
         } else {
-            uia::popup_rects(target, (cap.x, cap.y, cap.image.width, cap.image.height))
+            uia::popup_rects(
+                target,
+                (cap.x, cap.y, cap.image.width, cap.image.height),
+                &payload.ai_rects,
+            )
         };
         let ai_exclusions = uia::subtract_rects(&payload.ai_rects, &popup_rects);
         let mut img = cap.image;

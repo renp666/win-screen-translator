@@ -51,7 +51,7 @@ pub fn run(
         Vec::new()
     };
     let popup_rects = if exclude_ai_output && !ai_rects.is_empty() {
-        uia::popup_rects(hwnd, (sx, sy, w, h))
+        uia::popup_rects(hwnd, (sx, sy, w, h), &ai_rects)
     } else {
         Vec::new()
     };

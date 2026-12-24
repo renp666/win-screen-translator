@@ -7,8 +7,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPRO
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationScrollPattern,
-    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_PaneControlTypeId, UIA_ScrollPatternId,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_MenuControlTypeId,
+    UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
@@ -60,7 +61,19 @@ pub fn edit_rects(hwnd: HWND) -> Vec<Rect> {
                 let w = r.right - r.left;
                 let h = r.bottom - r.top;
                 if w >= 40 && h >= 16 {
-                    rects.push((r.left, r.top, w, h));
+                    let mut empty_value = false;
+                    if let Ok(vp) =
+                        el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    {
+                        if let Ok(v) = vp.CurrentValue() {
+                            if v.to_string().trim().is_empty() {
+                                empty_value = true;
+                            }
+                        }
+                    }
+                    if !empty_value {
+                        rects.push((r.left, r.top, w, h));
+                    }
                 }
             }
         }
@@ -236,10 +249,27 @@ fn compute_ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
 fn is_popup_class(class: &str) -> bool {
     let lower = class.to_ascii_lowercase();
     lower.contains("bg-popover")
-        && (lower.contains("shadow-overlay") || lower.contains("max-h-(--menu-cap)"))
+        && (lower.contains("shadow-overlay")
+            || lower.contains("max-h-(--menu-cap)")
+            || lower.contains("max-h-[min(60dvh"))
 }
 
-pub fn popup_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
+fn is_side_pane_class(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower.contains("min-w-0") && lower.contains("flex-1") && lower.contains("flex-col")
+}
+
+fn build_popup_condition(uia: &IUIAutomation) -> windows::core::Result<IUIAutomationCondition> {
+    unsafe {
+        let list = control_type_condition(uia, UIA_ListControlTypeId.0)?;
+        let menu = control_type_condition(uia, UIA_MenuControlTypeId.0)?;
+        let group = control_type_condition(uia, UIA_GroupControlTypeId.0)?;
+        let cond = uia.CreateOrCondition(&list, &menu)?;
+        uia.CreateOrCondition(&cond, &group)
+    }
+}
+
+pub fn popup_rects(hwnd: HWND, window_rect: Rect, ai_rects: &[Rect]) -> Vec<Rect> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
@@ -250,7 +280,7 @@ pub fn popup_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
             Ok(r) => r,
             Err(_) => return Vec::new(),
         };
-        let cond = match control_type_condition(&uia, UIA_ListControlTypeId.0) {
+        let cond = match build_popup_condition(&uia) {
             Ok(c) => c,
             Err(_) => return Vec::new(),
         };
@@ -275,7 +305,9 @@ pub fn popup_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
                 continue;
             }
             let class = el.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
-            if !is_popup_class(&class) {
+            let popup = is_popup_class(&class);
+            let side_pane = is_side_pane_class(&class);
+            if !popup && !side_pane {
                 continue;
             }
             let Ok(r) = el.CurrentBoundingRectangle() else {
@@ -285,11 +317,34 @@ pub fn popup_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
             let y = r.top;
             let w = r.right - r.left;
             let h = r.bottom - r.top;
-            if w < 80 || h < 40 || w > max_w || h > max_h {
+            if w < 80 || h < 40 {
                 continue;
             }
-            if w as i64 * h as i64 > window_area / 2 {
+            if popup
+                && (w > max_w || h > max_h || w as i64 * h as i64 > window_area / 2)
+            {
                 continue;
+            }
+            if side_pane {
+                if w < 200
+                    || h < 200
+                    || w > max_w
+                    || h > wh * 9 / 10
+                    || w as i64 * h as i64 > window_area * 3 / 4
+                {
+                    continue;
+                }
+                let contained = ai_rects.iter().any(|&(ax, ay, aw, ah)| {
+                    x >= ax
+                        && y >= ay
+                        && x + w <= ax + aw
+                        && y + h <= ay + ah
+                        && x > ax + aw / 2
+                        && w < aw * 4 / 5
+                });
+                if !contained {
+                    continue;
+                }
             }
             let ix1 = (x - 6).max(wx);
             let iy1 = (y - 6).max(wy);
@@ -302,7 +357,7 @@ pub fn popup_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
         }
         rects.sort_by_key(|r| -(r.2 as i64 * r.3 as i64));
         rects.dedup();
-        rects.truncate(4);
+        rects.truncate(8);
         rects
     }
 }

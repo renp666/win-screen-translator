@@ -60,6 +60,12 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.10 升级亮点
+
+1. **Capy 下钻菜单/侧边面板正常翻译**：弹层识别从 `List` 扩展到 `Menu`（线程顶部「…」菜单等 `bg-popover` + `shadow-overlay` 弹层），并把 AI 输出容器内的右侧分栏面板（`min-w-0 flex-1 flex-col`，如「New tab」子代理/浏览器/终端/文件面板）从 AI 输出排除区域中扣除，打开这些下钻页面时会触发翻译并显示中文。
+2. **搜索框占位符可翻译**：空的 `Edit` 控件不再从 OCR 排除（例如右侧面板的「Search subagents, pull requests and tabs」占位符），输入内容后仍会自动排除，避免翻译用户输入的文字。
+3. **版本号**：按递增规则从 0.2.9 升到 0.2.10，未跳到 2.0。
+
 ## 0.2.9 升级亮点
 
 1. **Capy 输入框 @ / 命令选择框正常翻译**：通过 UI Automation 识别 Capy 输入框上方的命令/提及选择框（`bg-popover` + `shadow-overlay` 的 List 弹层），从 AI 输出排除区域中扣除弹层矩形，使弹层文字参与 OCR 和自动翻译指纹；弹出 `@` 或 `/` 选择框时会立即触发翻译，不再被会话区域排除逻辑挡住。
@@ -135,7 +141,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.9) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.10) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。
