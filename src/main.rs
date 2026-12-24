@@ -850,24 +850,18 @@ fn auto_tick(app: &mut App) {
         }
     }
 
-    if scroll::is_scrolling(500) {
-        if app.overlay.visible() {
-            app.overlay.hide();
-            util::log_line("auto: scrolling; overlay hidden");
-        }
-        app.auto_dirty = true;
+    let scrolling = scroll::is_scrolling(800);
+    if scrolling {
         app.auto_last_change = Some(now);
-        app.auto_fingerprint = None;
-        app.auto_structure_fingerprint = None;
-        return;
     }
 
     let mut current_rect: Option<(i32, i32, i32, i32)> = None;
     let busy = app.busy.load(Ordering::SeqCst);
     if !busy {
+        let poll_ms = if scrolling { 150 } else { 350 };
         let due = app
             .auto_last_poll
-            .map(|t| now.duration_since(t).as_millis() >= 350)
+            .map(|t| now.duration_since(t).as_millis() >= poll_ms)
             .unwrap_or(true);
         if due {
             app.auto_last_poll = Some(now);
@@ -904,7 +898,12 @@ fn auto_tick(app: &mut App) {
                     if structure_changed || color_ratio >= 0.12 {
                         app.auto_last_change = Some(now);
                         app.auto_dirty = true;
-                        if color_ratio >= 0.12 && app.overlay.visible() {
+                        if scrolling {
+                            if app.overlay.visible() {
+                                app.overlay.hide();
+                                util::log_line("auto: scrolling; content changed; overlay hidden");
+                            }
+                        } else if color_ratio >= 0.12 && app.overlay.visible() {
                             app.overlay.hide();
                             util::log_line(&format!(
                                 "auto: large page change ({:.0}%); overlay hidden",
@@ -926,6 +925,10 @@ fn auto_tick(app: &mut App) {
                 }
             }
         }
+    }
+
+    if scrolling {
+        return;
     }
 
     let stable_ms = app
@@ -1108,7 +1111,7 @@ fn handle_ready(app: &mut App) {
         util::log_line("auto mode disabled; result discarded");
         return;
     }
-    if outcome.auto_requested && scroll::is_scrolling(500) {
+    if outcome.auto_requested && scroll::is_scrolling(800) {
         util::log_line("scrolling; auto result discarded");
         app.auto_dirty = true;
         app.auto_last_change = Some(Instant::now());
