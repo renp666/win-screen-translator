@@ -17,6 +17,7 @@ pub struct OcrLine {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    pub word_h: i32,
 }
 
 fn recognize_with_engine(engine: &OcrEngine, image: &Image) -> Result<Vec<OcrLine>> {
@@ -66,6 +67,7 @@ fn recognize_with_engine(engine: &OcrEngine, image: &Image) -> Result<Vec<OcrLin
             let mut min_y = i32::MAX;
             let mut max_x = i32::MIN;
             let mut max_y = i32::MIN;
+            let mut word_heights: Vec<i32> = Vec::with_capacity(word_count as usize);
             for j in 0..word_count {
                 let word = words.GetAt(j)?;
                 let rect = word.BoundingRect()?;
@@ -77,16 +79,27 @@ fn recognize_with_engine(engine: &OcrEngine, image: &Image) -> Result<Vec<OcrLin
                 min_y = min_y.min(y0);
                 max_x = max_x.max(x1);
                 max_y = max_y.max(y1);
+                let wh = y1 - y0;
+                if wh > 0 {
+                    word_heights.push(wh);
+                }
             }
             if max_x <= min_x || max_y <= min_y {
                 continue;
             }
+            word_heights.sort_unstable();
+            let word_h = if word_heights.is_empty() {
+                max_y - min_y
+            } else {
+                word_heights[word_heights.len() / 2]
+            };
             out.push(OcrLine {
                 text: text.trim().to_string(),
                 x: min_x,
                 y: min_y,
                 w: max_x - min_x,
                 h: max_y - min_y,
+                word_h,
             });
         }
         Ok(out)

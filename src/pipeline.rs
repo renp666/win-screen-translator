@@ -90,6 +90,11 @@ pub fn run(
                 .any(|&(rx, ry, rw, rh)| lcx >= rx && lcx < rx + rw && lcy >= ry && lcy < ry + rh)
         })
         .collect();
+    let web_font_px: Vec<i32> = if web_style {
+        compute_web_font_px(&lines)
+    } else {
+        Vec::new()
+    };
     let mut patches: Vec<Patch> = Vec::new();
     let mut translated_count = 0usize;
     let fixed_texts: Vec<String> = lines
@@ -168,7 +173,7 @@ pub fn run(
                 bg,
                 fg,
                 font_px: if web_style {
-                    (((line.h as f32) * 0.78).round() as i32).clamp(10, 44)
+                    web_font_px.get(idx).copied().unwrap_or(14)
                 } else {
                     (((line.h as f32) * 0.78).round() as i32 + font_extra_px).clamp(13, 44)
                 },
@@ -356,10 +361,47 @@ fn sample_foreground(img: &Image, x: i32, y: i32, w: i32, h: i32, bg: [u8; 3]) -
     }
 }
 
+fn compute_web_font_px(lines: &[OcrLine]) -> Vec<i32> {
+    let n = lines.len();
+    let mut row_med = vec![0i32; n];
+    let mut used = vec![false; n];
+    for i in 0..n {
+        if used[i] {
+            continue;
+        }
+        let li = &lines[i];
+        let ci = li.y + li.h / 2;
+        let tol = (((li.h.max(li.word_h) as f32) * 0.45).round() as i32).max(6);
+        let mut group = vec![i];
+        used[i] = true;
+        for j in (i + 1)..n {
+            if used[j] {
+                continue;
+            }
+            let lj = &lines[j];
+            let cj = lj.y + lj.h / 2;
+            if (cj - ci).abs() <= tol {
+                group.push(j);
+                used[j] = true;
+            }
+        }
+        let mut hs: Vec<i32> = group.iter().map(|&k| lines[k].word_h.max(1)).collect();
+        hs.sort_unstable();
+        let med = hs[hs.len() / 2];
+        for &k in &group {
+            row_med[k] = med;
+        }
+    }
+    row_med
+        .iter()
+        .map(|&h| ((h as f32 * 0.78).round() as i32).clamp(10, 44))
+        .collect()
+}
+
 fn write_debug(dir: &Path, lines: &[OcrLine], patches: &[Patch]) {
     let lines_json: Vec<_> = lines
         .iter()
-        .map(|l| json!({"text": l.text, "x": l.x, "y": l.y, "w": l.w, "h": l.h}))
+        .map(|l| json!({"text": l.text, "x": l.x, "y": l.y, "w": l.w, "h": l.h, "word_h": l.word_h}))
         .collect();
     let _ = std::fs::write(
         dir.join("ocr.json"),

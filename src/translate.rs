@@ -573,7 +573,12 @@ fn http_get(host: &str, path: &str) -> Result<(u32, Vec<u8>)> {
         if session.0.is_null() {
             return Err(anyhow!("WinHttpOpen failed"));
         }
-        let _ = WinHttpSetTimeouts(session.0, 3000, 4000, 4000, 8000);
+        let (resolve_ms, connect_ms, send_ms, receive_ms) = if host.contains("google") {
+            (1500, 2000, 2000, 2500)
+        } else {
+            (2500, 3000, 3000, 5000)
+        };
+        let _ = WinHttpSetTimeouts(session.0, resolve_ms, connect_ms, send_ms, receive_ms);
 
         let connect = WinHttpHandle(WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), 443, 0));
         if connect.0.is_null() {

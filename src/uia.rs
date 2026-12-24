@@ -6,9 +6,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationScrollPattern, TreeScope_Descendants,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId,
-    UIA_PaneControlTypeId, UIA_ScrollPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationScrollPattern,
+    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_PaneControlTypeId, UIA_ScrollPatternId,
 };
 
 type Rect = (i32, i32, i32, i32);
@@ -96,6 +96,35 @@ fn rect_contains(outer: &Rect, inner: &Rect) -> bool {
         && inner.1 + inner.3 <= outer.1 + outer.3
 }
 
+fn has_settings_ui(uia: &IUIAutomation, root: &IUIAutomationElement) -> bool {
+    unsafe {
+        let Ok(cond) = uia.CreateTrueCondition() else {
+            return false;
+        };
+        let Ok(arr) = root.FindAll(TreeScope_Descendants, &cond) else {
+            return false;
+        };
+        let len = arr.Length().unwrap_or(0);
+        for i in 0..len {
+            let Ok(el) = arr.GetElement(i) else {
+                continue;
+            };
+            let name = el
+                .CurrentName()
+                .map(|b| b.to_string())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if name.contains("search settings")
+                || name.contains("settings search results")
+                || name.contains("搜索设置")
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn compute_ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -113,6 +142,9 @@ fn compute_ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
                 return Vec::new();
             }
         };
+        if has_settings_ui(&uia, &root) {
+            return Vec::new();
+        }
         let cond = match build_container_condition(&uia) {
             Ok(c) => c,
             Err(e) => {
