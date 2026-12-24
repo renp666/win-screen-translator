@@ -60,6 +60,13 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.13 升级亮点
+
+1. **滚动时译文跟随页面移动**：鼠标滚轮滚动网页/应用页面时，已翻译的中文浮层按实际滚动位移同步平移，不再停留在原处造成页面错乱；滚轮停止后继续按原有防抖/缓存流程重翻对齐。
+2. **滚出视口自动隐藏**：滚动时按移动区域裁剪译文，原文滚出滚动视口（包括被固定标题栏、侧栏遮挡的区域）时对应中文同步不显示；固定标题栏/侧栏上的译文保持不动，不会被滚动内容覆盖或带走。
+3. **图像相关性 + UIA 双重跟踪**：优先用前后帧图像相关性（由粗到细匹配）跟踪平滑滚动，UIA ScrollPattern 作为兜底并在滚动结束时校正累计位移；浏览器和没有 UIA ScrollPattern 的 Electron/桌面应用都能跟随。
+4. **版本号**：按递增规则从 0.2.12 升到 0.2.13，未跳到 2.0。
+
 ## 0.2.12 升级亮点
 
 1. **弹层独立缓存**：新增弹层缓存（TTL 300 秒、LRU 32 条），以目标窗口、窗口矩形、标题、弹层矩形和弹层结构指纹为 key；弹层结构指纹只计算弹层矩形内部，背景页面滚动、AI 输出流式更新不会让已翻译的弹层缓存失效。
@@ -156,7 +163,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.12) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.13) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。

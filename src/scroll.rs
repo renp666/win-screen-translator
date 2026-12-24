@@ -1,16 +1,20 @@
 use anyhow::Result;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, WH_MOUSE_LL, WM_MOUSEHWHEEL,
-    WM_MOUSEWHEEL,
+    CallNextHookEx, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, WH_MOUSE_LL,
+    WM_APP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
 };
+
+pub const WM_APP_SCROLL_WAKE: u32 = WM_APP + 5;
 
 static START: OnceLock<Instant> = OnceLock::new();
 static LAST_WHEEL_MS: AtomicU64 = AtomicU64::new(0);
+static MAIN_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
@@ -19,6 +23,10 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             let start = START.get_or_init(Instant::now);
             let ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
             LAST_WHEEL_MS.store(ms.max(1), Ordering::Relaxed);
+            let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
+            if tid != 0 {
+                let _ = PostThreadMessageW(tid, WM_APP_SCROLL_WAKE, WPARAM(0), LPARAM(0));
+            }
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
@@ -26,6 +34,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 pub fn install() -> Result<HHOOK> {
     unsafe {
+        MAIN_THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
         let hinstance = GetModuleHandleW(None)?;
         let hook = SetWindowsHookExW(
             WH_MOUSE_LL,

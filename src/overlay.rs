@@ -21,6 +21,8 @@ pub struct Patch {
     pub font_weight: i32,
     #[serde(default)]
     pub pad_left: i32,
+    #[serde(skip)]
+    pub scrolls: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -59,11 +61,26 @@ unsafe extern "system" fn overlay_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+struct RenderedPatch {
+    patch: Patch,
+    pixels: Vec<u8>,
+    scrolling: bool,
+}
+
 pub struct Overlay {
     hwnd: HWND,
     visible: bool,
     target: Option<isize>,
     patch_rects: Vec<(i32, i32, i32, i32)>,
+    rendered: Vec<RenderedPatch>,
+    canvas_w: i32,
+    canvas_h: i32,
+    screen_x: i32,
+    screen_y: i32,
+    scroll_dx: i32,
+    scroll_dy: i32,
+    scroll_classified: bool,
+    scroll_clip: Option<(i32, i32, i32, i32)>,
 }
 
 impl Overlay {
@@ -111,6 +128,15 @@ impl Overlay {
                 visible: false,
                 target: None,
                 patch_rects: Vec::new(),
+                rendered: Vec::new(),
+                canvas_w: 0,
+                canvas_h: 0,
+                screen_x: 0,
+                screen_y: 0,
+                scroll_dx: 0,
+                scroll_dy: 0,
+                scroll_classified: false,
+                scroll_clip: None,
             })
         }
     }
@@ -139,6 +165,13 @@ impl Overlay {
             self.visible = false;
             self.target = None;
             self.patch_rects.clear();
+            self.rendered.clear();
+            self.canvas_w = 0;
+            self.canvas_h = 0;
+            self.scroll_dx = 0;
+            self.scroll_dy = 0;
+            self.scroll_classified = false;
+            self.scroll_clip = None;
         }
     }
 
@@ -146,44 +179,175 @@ impl Overlay {
         if payload.width <= 0 || payload.height <= 0 {
             return Err(anyhow!("invalid overlay size {}x{}", payload.width, payload.height));
         }
+        let mut rendered = Vec::new();
         unsafe {
             let screen_dc = GetDC(None);
             if screen_dc.is_invalid() {
                 return Err(anyhow!("GetDC failed"));
             }
-            let result = self.render(screen_dc, payload);
-            ReleaseDC(None, screen_dc);
-            result?;
-        }
-        self.visible = true;
-        self.target = Some(payload.target_hwnd);
-        self.patch_rects = payload
-            .patches
-            .iter()
-            .map(|p| (payload.screen_x + p.x, payload.screen_y + p.y, p.w, p.h))
-            .collect();
-        Ok(())
-    }
-
-    unsafe fn render(&self, screen_dc: HDC, payload: &OverlayPayload) -> Result<()> {
-        let w = payload.width;
-        let h = payload.height;
-        let mut canvas = vec![0u8; (w as usize) * (h as usize) * 4];
-
-        let temp_dc = CreateCompatibleDC(Some(screen_dc));
-        if temp_dc.is_invalid() {
-            return Err(anyhow!("CreateCompatibleDC failed"));
-        }
-
-        let result = (|| -> Result<()> {
+            let temp_dc = CreateCompatibleDC(Some(screen_dc));
+            if temp_dc.is_invalid() {
+                ReleaseDC(None, screen_dc);
+                return Err(anyhow!("CreateCompatibleDC failed"));
+            }
+            let mut render_result = Ok(());
             for patch in &payload.patches {
                 if patch.w <= 0 || patch.h <= 0 {
                     continue;
                 }
-                let pixels = render_patch(temp_dc, patch)?;
-                composite_patch(&mut canvas, w, h, patch, &pixels);
+                match render_patch(temp_dc, patch) {
+                    Ok(pixels) => rendered.push(RenderedPatch {
+                        patch: patch.clone(),
+                        pixels,
+                        scrolling: true,
+                    }),
+                    Err(e) => {
+                        render_result = Err(e);
+                        break;
+                    }
+                }
             }
+            let _ = DeleteDC(temp_dc);
+            if let Err(e) = render_result {
+                ReleaseDC(None, screen_dc);
+                return Err(e);
+            }
+            self.rendered = rendered;
+            self.canvas_w = payload.width;
+            self.canvas_h = payload.height;
+            self.screen_x = payload.screen_x;
+            self.screen_y = payload.screen_y;
+            self.scroll_dx = 0;
+            self.scroll_dy = 0;
+            self.scroll_classified = false;
+            self.scroll_clip = None;
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                payload.screen_x,
+                payload.screen_y,
+                payload.width,
+                payload.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let canvas = self.composite_rendered();
+            let present_result = self.present(screen_dc, &canvas);
+            ReleaseDC(None, screen_dc);
+            present_result?;
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        self.visible = true;
+        self.target = Some(payload.target_hwnd);
+        self.update_patch_rects();
+        Ok(())
+    }
 
+    pub fn shift(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        scroll_rect: Option<(i32, i32, i32, i32)>,
+    ) -> Result<()> {
+        if !self.visible || self.rendered.is_empty() {
+            return Ok(());
+        }
+        if !self.scroll_classified {
+            if let Some(sr) = scroll_rect {
+                self.scroll_clip = Some((sr.0 - self.screen_x, sr.1 - self.screen_y, sr.2, sr.3));
+                for rp in &mut self.rendered {
+                    let cx = self.screen_x + rp.patch.x + rp.patch.w / 2;
+                    let cy = self.screen_y + rp.patch.y + rp.patch.h / 2;
+                    rp.scrolling =
+                        cx >= sr.0 && cx < sr.0 + sr.2 && cy >= sr.1 && cy < sr.1 + sr.3;
+                }
+            } else {
+                self.scroll_clip = None;
+                for rp in &mut self.rendered {
+                    rp.scrolling = true;
+                }
+            }
+            self.scroll_classified = true;
+        }
+        self.scroll_dx += dx;
+        self.scroll_dy += dy;
+        unsafe {
+            let screen_dc = GetDC(None);
+            if screen_dc.is_invalid() {
+                return Err(anyhow!("GetDC failed"));
+            }
+            let canvas = self.composite_rendered();
+            let result = self.present(screen_dc, &canvas);
+            ReleaseDC(None, screen_dc);
+            result?;
+        }
+        self.update_patch_rects();
+        Ok(())
+    }
+
+    fn composite_rendered(&self) -> Vec<u8> {
+        let mut canvas = vec![0u8; (self.canvas_w as usize) * (self.canvas_h as usize) * 4];
+        for rp in &self.rendered {
+            let mut patch = rp.patch.clone();
+            let clip = if rp.scrolling {
+                patch.x += self.scroll_dx;
+                patch.y += self.scroll_dy;
+                self.scroll_clip
+            } else {
+                None
+            };
+            composite_patch(
+                &mut canvas,
+                self.canvas_w,
+                self.canvas_h,
+                &patch,
+                &rp.pixels,
+                clip,
+            );
+        }
+        canvas
+    }
+
+    fn update_patch_rects(&mut self) {
+        let mut rects = Vec::new();
+        for rp in &self.rendered {
+            let mut x = self.screen_x + rp.patch.x;
+            let mut y = self.screen_y + rp.patch.y;
+            let mut w = rp.patch.w;
+            let mut h = rp.patch.h;
+            if rp.scrolling {
+                x += self.scroll_dx;
+                y += self.scroll_dy;
+                if let Some((cx, cy, cw, ch)) = self.scroll_clip {
+                    let sx = self.screen_x + cx;
+                    let sy = self.screen_y + cy;
+                    let x1 = x.max(sx);
+                    let y1 = y.max(sy);
+                    let x2 = (x + w).min(sx + cw);
+                    let y2 = (y + h).min(sy + ch);
+                    if x2 <= x1 || y2 <= y1 {
+                        continue;
+                    }
+                    x = x1;
+                    y = y1;
+                    w = x2 - x1;
+                    h = y2 - y1;
+                }
+            }
+            rects.push((x, y, w, h));
+        }
+        self.patch_rects = rects;
+    }
+
+    unsafe fn present(&self, screen_dc: HDC, canvas: &[u8]) -> Result<()> {
+        let w = self.canvas_w;
+        let h = self.canvas_h;
+        let temp_dc = CreateCompatibleDC(Some(screen_dc));
+        if temp_dc.is_invalid() {
+            return Err(anyhow!("CreateCompatibleDC failed"));
+        }
+        let result = (|| -> Result<()> {
             let bi = create_bitmap_info(w, h);
             let mut bits: *mut c_void = std::ptr::null_mut();
             let hbmp = CreateDIBSection(Some(temp_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
@@ -194,8 +358,7 @@ impl Overlay {
             let old_obj = SelectObject(temp_dc, hbmp.into());
             std::ptr::copy_nonoverlapping(canvas.as_ptr(), bits as *mut u8, canvas.len());
             let _ = GdiFlush();
-
-            let pt_dst = POINT { x: payload.screen_x, y: payload.screen_y };
+            let pt_dst = POINT { x: self.screen_x, y: self.screen_y };
             let size = SIZE { cx: w, cy: h };
             let pt_src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION {
@@ -204,15 +367,6 @@ impl Overlay {
                 SourceConstantAlpha: 255,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                payload.screen_x,
-                payload.screen_y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
             let update = UpdateLayeredWindow(
                 self.hwnd,
                 Some(screen_dc),
@@ -227,10 +381,8 @@ impl Overlay {
             SelectObject(temp_dc, old_obj);
             let _ = DeleteObject(hbmp.into());
             update?;
-            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             Ok(())
         })();
-
         let _ = DeleteDC(temp_dc);
         result
     }
@@ -340,7 +492,14 @@ unsafe fn render_patch(dc: HDC, patch: &Patch) -> Result<Vec<u8>> {
     result
 }
 
-fn composite_patch(canvas: &mut [u8], canvas_w: i32, canvas_h: i32, patch: &Patch, pixels: &[u8]) {
+fn composite_patch(
+    canvas: &mut [u8],
+    canvas_w: i32,
+    canvas_h: i32,
+    patch: &Patch,
+    pixels: &[u8],
+    clip: Option<(i32, i32, i32, i32)>,
+) {
     let pw = patch.w as usize;
     let ph = patch.h as usize;
     if pw == 0 || ph == 0 || pixels.len() < pw * ph * 4 {
@@ -367,6 +526,11 @@ fn composite_patch(canvas: &mut [u8], canvas_w: i32, canvas_h: i32, patch: &Patc
             let fy = patch.y + py as i32;
             if fx < 0 || fy < 0 || fx >= canvas_w || fy >= canvas_h {
                 continue;
+            }
+            if let Some((cx, cy, cw, ch)) = clip {
+                if fx < cx || fy < cy || fx >= cx + cw || fy >= cy + ch {
+                    continue;
+                }
             }
             let si = (py * pw + px) * 4;
             let r = pixels[si + 2] as f32;

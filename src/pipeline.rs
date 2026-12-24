@@ -194,6 +194,7 @@ pub fn run(
                 },
                 font_weight: if web_style { 400 } else { 600 },
                 pad_left: if line_popup.is_some() { 8 } else { 3 },
+                scrolls: false,
             });
             translated_count += 1;
         }

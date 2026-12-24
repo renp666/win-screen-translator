@@ -13,6 +13,7 @@ mod ocrfix;
 mod overlay;
 mod pipeline;
 mod scroll;
+mod scroll_track;
 mod translate;
 mod tray;
 mod uia;
@@ -23,6 +24,7 @@ use anyhow::{anyhow, Result};
 use button::{FloatingButton, UiState};
 use frame_cache::{popup_rects_close, FrameCache, PopupCache};
 use overlay::{hwnd_from_raw, Overlay, OverlayPayload, Patch};
+use scroll_track::ScrollTracker;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -38,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const HOTKEY_QUIT_ID: i32 = 100;
 const TIMER_CHECK: usize = 1;
+const TIMER_SCROLL: usize = 2;
 const WM_APP_READY: u32 = WM_APP + 1;
 const ALREADY_RUNNING: &str = "already-running";
 
@@ -70,6 +73,12 @@ struct App {
     auto_popup_rects: Vec<(i32, i32, i32, i32)>,
     auto_popup_fingerprint: Option<Vec<u64>>,
     last_payload: Option<OverlayPayload>,
+    scroll_tracker: ScrollTracker,
+    scroll_timer_on: bool,
+    scroll_classified: bool,
+    scroll_shift_total_x: i32,
+    scroll_shift_total_y: i32,
+    scroll_shift_ticks: u32,
     overlay_target_rect: Option<(i32, i32, i32, i32)>,
     edit_rects: Vec<(i32, i32, i32, i32)>,
     font_extra_px: i32,
@@ -347,6 +356,12 @@ fn run() -> Result<()> {
         auto_popup_rects: Vec::new(),
         auto_popup_fingerprint: None,
         last_payload: None,
+        scroll_tracker: ScrollTracker::new(),
+        scroll_timer_on: false,
+        scroll_classified: false,
+        scroll_shift_total_x: 0,
+        scroll_shift_total_y: 0,
+        scroll_shift_ticks: 0,
         overlay_target_rect: None,
         edit_rects: Vec::new(),
         font_extra_px,
@@ -398,12 +413,39 @@ fn run() -> Result<()> {
                 uia::clear_event_posted();
                 auto_tick(&mut app, true);
             }
+            scroll::WM_APP_SCROLL_WAKE => {
+                if !app.scroll_timer_on
+                    && app.auto_mode
+                    && app.overlay.visible()
+                    && app.auto_popup_rects.is_empty()
+                {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if is_valid_target(fg) && app.auto_target == Some(fg.0 as isize) {
+                        if let Ok(rect) = capture::client_rect_on_screen(fg) {
+                            app.scroll_tracker.prime(fg, rect);
+                            app.scroll_classified = false;
+                            app.scroll_shift_total_x = 0;
+                            app.scroll_shift_total_y = 0;
+                            app.scroll_shift_ticks = 0;
+                            unsafe {
+                                SetTimer(Some(app.overlay.hwnd()), TIMER_SCROLL, 30, None);
+                            }
+                            app.scroll_timer_on = true;
+                            app.auto_dirty = true;
+                            app.auto_last_change = Some(Instant::now());
+                            util::log_line("scroll tracker: wake");
+                        }
+                    }
+                }
+            }
             WM_TIMER => {
                 if msg.wParam.0 == TIMER_CHECK {
                     update_last_target(&mut app);
                     check_target_state(&mut app);
                     check_overlay_target(&mut app);
                     auto_tick(&mut app, false);
+                } else if msg.wParam.0 == TIMER_SCROLL {
+                    scroll_tick(&mut app);
                 } else {
                     unsafe {
                         let _ = TranslateMessage(&msg);
@@ -505,6 +547,8 @@ fn start_translation(app: &mut App) {
     }
     if app.overlay.visible() {
         app.overlay.hide();
+        app.last_payload = None;
+        stop_scroll_timer(app);
         util::log_line("overlay hidden");
         return;
     }
@@ -542,6 +586,8 @@ fn begin_translation(app: &mut App, target: HWND, auto_requested: bool) {
     let same_target = app.overlay.visible() && app.overlay.target() == Some(target_raw);
     if !same_target || !auto_requested {
         app.overlay.hide();
+        app.last_payload = None;
+        stop_scroll_timer(app);
     }
     let exclude_ai_output = !app.translate_ai_output && capy::is_ai_app_hwnd(target);
     let web_style = app.web_match_style && capy::is_browser_hwnd(target);
@@ -641,6 +687,7 @@ fn set_auto_mode(app: &mut App, on: bool) {
         app.auto_dirty = false;
         app.overlay.hide();
         app.last_payload = None;
+        stop_scroll_timer(app);
         uia::set_event_target(0);
         uia::set_popup_watch(false);
         util::log_line("auto mode disabled");
@@ -701,6 +748,7 @@ fn check_target_state(app: &mut App) {
         util::log_line("target apps exited; hiding overlay and waiting");
         app.overlay.hide();
         app.last_payload = None;
+        stop_scroll_timer(app);
         app.frame_cache.clear();
         app.popup_cache.clear();
         app.button.set_visible(false);
@@ -748,6 +796,7 @@ fn set_follow_capy(app: &mut App, on: bool) {
     }
     app.overlay.hide();
     app.last_payload = None;
+    stop_scroll_timer(app);
     app.frame_cache.clear();
     app.popup_cache.clear();
     app.edit_rects.clear();
@@ -802,6 +851,7 @@ fn set_translate_ai_output(app: &mut App, on: bool) {
     app.popup_cache.clear();
     app.overlay.hide();
     app.last_payload = None;
+    stop_scroll_timer(app);
     app.edit_rects.clear();
     app.ai_rects.clear();
     app.special_rects.clear();
@@ -842,6 +892,7 @@ fn clear_caches(app: &mut App) {
     app.auto_last_translate = None;
     app.overlay.hide();
     app.last_payload = None;
+    stop_scroll_timer(app);
     uia::set_popup_watch(false);
     util::log_line("caches cleared from menu");
     if app.auto_mode {
@@ -860,6 +911,7 @@ fn auto_tick(app: &mut App, force_poll: bool) {
             app.overlay.hide();
         }
         app.last_payload = None;
+        stop_scroll_timer(app);
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
@@ -882,6 +934,7 @@ fn auto_tick(app: &mut App, force_poll: bool) {
         app.special_rects.clear();
         app.overlay.hide();
         app.last_payload = None;
+        stop_scroll_timer(app);
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
         app.auto_popup_rects.clear();
@@ -908,6 +961,23 @@ fn auto_tick(app: &mut App, force_poll: bool) {
 
     let scrolling = scroll::is_scrolling(800);
     if scrolling {
+        app.auto_last_change = Some(now);
+        app.auto_dirty = true;
+        if !app.scroll_timer_on {
+            unsafe {
+                SetTimer(Some(app.overlay.hwnd()), TIMER_SCROLL, 30, None);
+            }
+            app.scroll_timer_on = true;
+            app.scroll_tracker.reset();
+            app.scroll_classified = false;
+            app.scroll_shift_total_x = 0;
+            app.scroll_shift_total_y = 0;
+            app.scroll_shift_ticks = 0;
+            util::log_line("scroll tracker: started");
+        }
+        return;
+    } else if app.scroll_timer_on {
+        stop_scroll_timer(app);
         app.auto_last_change = Some(now);
     }
 
@@ -1111,6 +1181,7 @@ fn auto_tick(app: &mut App, force_poll: bool) {
                     if payload.patches.is_empty() {
                         app.overlay.hide();
                         app.last_payload = None;
+                        stop_scroll_timer(app);
                         util::log_line("auto: cache hit (0 patches); overlay hidden");
                         cache_hit = true;
                     } else {
@@ -1120,6 +1191,7 @@ fn auto_tick(app: &mut App, force_poll: bool) {
                                     capture::client_rect_on_screen(target).ok();
                                 app.button.raise();
                                 app.last_payload = Some(payload.clone());
+                                app.scroll_classified = false;
                                 util::log_line(&format!(
                                     "auto: cache hit ({} patches); overlay reused",
                                     payload.patches.len()
@@ -1129,6 +1201,7 @@ fn auto_tick(app: &mut App, force_poll: bool) {
                             Err(e) => {
                                 app.overlay.hide();
                                 app.last_payload = None;
+                                stop_scroll_timer(app);
                                 util::log_line(&format!(
                                     "failed to show cached overlay: {e:#}"
                                 ));
@@ -1195,6 +1268,7 @@ fn strip_popup_patches(
     if cleaned.patches.is_empty() {
         app.overlay.hide();
         app.last_payload = None;
+        stop_scroll_timer(app);
         util::log_line("auto: stale popup patches removed; overlay hidden");
         return true;
     }
@@ -1205,11 +1279,13 @@ fn strip_popup_patches(
                 cleaned.patches.len()
             ));
             app.last_payload = Some(cleaned);
+            app.scroll_classified = false;
             true
         }
         Err(e) => {
             app.overlay.hide();
             app.last_payload = None;
+            stop_scroll_timer(app);
             util::log_line(&format!(
                 "failed to update overlay after popup change: {e:#}"
             ));
@@ -1277,6 +1353,7 @@ fn handle_popup_change(
             if merged.patches.is_empty() {
                 app.overlay.hide();
                 app.last_payload = None;
+                stop_scroll_timer(app);
                 app.auto_dirty = page_changed || !current_matches;
                 app.auto_last_change = Some(now);
                 util::log_line("auto: popup cache hit (0 patches); overlay hidden");
@@ -1287,6 +1364,7 @@ fn handle_popup_change(
                     app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
                     app.button.raise();
                     app.last_payload = Some(merged.clone());
+                    app.scroll_classified = false;
                     app.auto_dirty = page_changed || !current_matches;
                     app.auto_last_change = Some(now);
                     util::log_line(&format!(
@@ -1298,6 +1376,7 @@ fn handle_popup_change(
                 Err(e) => {
                     app.overlay.hide();
                     app.last_payload = None;
+                    stop_scroll_timer(app);
                     util::log_line(&format!("failed to show cached popup overlay: {e:#}"));
                 }
             }
@@ -1309,6 +1388,96 @@ fn handle_popup_change(
         ));
     }
     strip_popup_patches(app, prev_popup_rects, popup_rects);
+}
+
+fn patch_center_in_screen_rect(
+    patch: &Patch,
+    screen_x: i32,
+    screen_y: i32,
+    rect: (i32, i32, i32, i32),
+) -> bool {
+    let cx = screen_x + patch.x + patch.w / 2;
+    let cy = screen_y + patch.y + patch.h / 2;
+    cx >= rect.0 && cx < rect.0 + rect.2 && cy >= rect.1 && cy < rect.1 + rect.3
+}
+
+fn stop_scroll_timer(app: &mut App) {
+    if app.scroll_timer_on {
+        unsafe {
+            let _ = KillTimer(Some(app.overlay.hwnd()), TIMER_SCROLL);
+        }
+        app.scroll_timer_on = false;
+        app.scroll_tracker.reset();
+        util::log_line(&format!(
+            "scroll tracker: stopped (shifted {}, {} in {} ticks)",
+            app.scroll_shift_total_x, app.scroll_shift_total_y, app.scroll_shift_ticks
+        ));
+        app.scroll_shift_total_x = 0;
+        app.scroll_shift_total_y = 0;
+        app.scroll_shift_ticks = 0;
+    }
+}
+
+fn shift_overlay(app: &mut App, dx: i32, dy: i32, scroll_rect: Option<(i32, i32, i32, i32)>) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    if let Err(e) = app.overlay.shift(dx, dy, scroll_rect) {
+        util::log_line(&format!("scroll tracker: failed to shift overlay: {e:#}"));
+        return;
+    }
+    if let Some(payload) = app.last_payload.as_mut() {
+        if !app.scroll_classified {
+            if let Some(sr) = scroll_rect {
+                for p in &mut payload.patches {
+                    p.scrolls = patch_center_in_screen_rect(p, payload.screen_x, payload.screen_y, sr);
+                }
+            } else {
+                for p in &mut payload.patches {
+                    p.scrolls = true;
+                }
+            }
+            app.scroll_classified = true;
+        }
+        for p in &mut payload.patches {
+            if p.scrolls {
+                p.x += dx;
+                p.y += dy;
+            }
+        }
+    }
+    app.scroll_shift_total_x += dx;
+    app.scroll_shift_total_y += dy;
+    app.scroll_shift_ticks += 1;
+}
+
+fn scroll_tick(app: &mut App) {
+    if !app.auto_mode || !scroll::is_scrolling(800) {
+        stop_scroll_timer(app);
+        return;
+    }
+    let now = Instant::now();
+    app.auto_last_change = Some(now);
+    let fg = unsafe { GetForegroundWindow() };
+    if !is_valid_target(fg) || app.auto_target != Some(fg.0 as isize) {
+        stop_scroll_timer(app);
+        return;
+    }
+    if !app.overlay.visible() || !app.auto_popup_rects.is_empty() {
+        return;
+    }
+    let Some(rect) = capture::client_rect_on_screen(fg).ok() else {
+        return;
+    };
+    let Some(delta) = app.scroll_tracker.track(fg, rect, &app.ai_rects) else {
+        return;
+    };
+    if delta.dx == 0 && delta.dy == 0 {
+        return;
+    }
+    shift_overlay(app, delta.dx, delta.dy, delta.scroll_rect);
+    app.auto_dirty = true;
+    app.auto_last_change = Some(now);
 }
 
 fn handle_button_message(app: &mut App, msg: &MSG) {
@@ -1356,6 +1525,7 @@ fn handle_menu_command(app: &mut App, cmd: Option<tray::TrayCommand>) {
         Some(tray::TrayCommand::Hide) => {
             app.overlay.hide();
             app.last_payload = None;
+            stop_scroll_timer(app);
             util::log_line("overlay hidden from menu");
         }
         Some(tray::TrayCommand::ToggleAuto) => toggle_auto_mode(app),
@@ -1479,6 +1649,7 @@ fn handle_ready(app: &mut App) {
                 util::log_line("no translatable text found; overlay not shown");
                 app.overlay.hide();
                 app.last_payload = None;
+                stop_scroll_timer(app);
                 return;
             }
             match app.overlay.show(&payload) {
@@ -1486,11 +1657,13 @@ fn handle_ready(app: &mut App) {
                     app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
                     app.button.raise();
                     app.last_payload = Some(payload.clone());
+                    app.scroll_classified = false;
                     util::log_line(&format!("overlay shown with {} patches", payload.patches.len()));
                 }
                 Err(e) => {
                     app.overlay.hide();
                     app.last_payload = None;
+                    stop_scroll_timer(app);
                     util::log_line(&format!("failed to show overlay: {e:#}"));
                 }
             }
@@ -1638,6 +1811,8 @@ fn check_overlay_target(app: &mut App) {
     }
     let Some(target_raw) = app.overlay.target() else {
         app.overlay.hide();
+        app.last_payload = None;
+        stop_scroll_timer(app);
         return;
     };
     let target = hwnd_from_raw(target_raw);
@@ -1646,6 +1821,8 @@ fn check_overlay_target(app: &mut App) {
     let valid = unsafe { IsWindow(Some(target)).as_bool() && !IsIconic(target).as_bool() && target_active };
     if !valid {
         app.overlay.hide();
+        app.last_payload = None;
+        stop_scroll_timer(app);
         util::log_line("overlay hidden: target window no longer active");
         return;
     }
@@ -1653,6 +1830,7 @@ fn check_overlay_target(app: &mut App) {
         if current != rect {
             app.overlay.hide();
             app.last_payload = None;
+            stop_scroll_timer(app);
             app.frame_cache.clear();
             app.popup_cache.clear();
             app.edit_rects.clear();

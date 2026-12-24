@@ -3,24 +3,25 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, VARIANT_BOOL, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
     SAFEARRAY,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::System::Variant::{VARIANT, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_I4};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
     IUIAutomationScrollPattern, IUIAutomationStructureChangedEventHandler,
     IUIAutomationStructureChangedEventHandler_Impl, IUIAutomationValuePattern, StructureChangeType,
     TreeScope_Descendants, TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_MenuControlTypeId,
-    UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_ValuePatternId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_IsScrollPatternAvailablePropertyId,
+    UIA_ListControlTypeId, UIA_MenuControlTypeId, UIA_PaneControlTypeId, UIA_ScrollPatternId,
+    UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetWindowTextW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT, WM_APP,
+    DispatchMessageW, GetCursorPos, GetWindowTextW, MsgWaitForMultipleObjects, PeekMessageW,
+    PostThreadMessageW, TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT, WM_APP,
 };
 
 type Rect = (i32, i32, i32, i32);
@@ -763,6 +764,230 @@ impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
             }
         }
         Ok(())
+    }
+}
+
+pub struct ScrollTracker {
+    _uia: IUIAutomation,
+    pattern: IUIAutomationScrollPattern,
+    rect: Rect,
+    v_scrollable: bool,
+    h_scrollable: bool,
+    last_v: f64,
+    last_h: f64,
+    v_view: f64,
+    h_view: f64,
+    accum_x: f64,
+    accum_y: f64,
+    cursor_outside_since: Option<Instant>,
+}
+
+impl ScrollTracker {
+    pub fn new(hwnd: HWND, window_rect: Rect) -> Option<Self> {
+        struct Candidate {
+            area: i64,
+            contains_cursor: bool,
+            rect: Rect,
+            pattern: IUIAutomationScrollPattern,
+            v_scrollable: bool,
+            h_scrollable: bool,
+            v_percent: f64,
+            h_percent: f64,
+            v_view: f64,
+            h_view: f64,
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let root = uia.ElementFromHandle(hwnd).ok()?;
+            let mut var = VARIANT::default();
+            (*var.Anonymous.Anonymous).vt = VT_BOOL;
+            (*var.Anonymous.Anonymous).Anonymous.boolVal = VARIANT_BOOL(-1);
+            let cond = uia
+                .CreatePropertyCondition(UIA_IsScrollPatternAvailablePropertyId, &var)
+                .ok()?;
+            let arr = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+            let len = arr.Length().unwrap_or(0);
+            let mut cursor = POINT::default();
+            let has_cursor = GetCursorPos(&mut cursor).is_ok();
+            let (wx, wy, ww, wh) = window_rect;
+            let mut best: Option<Candidate> = None;
+            for i in 0..len {
+                let Ok(el) = arr.GetElement(i) else {
+                    continue;
+                };
+                if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                let Ok(r) = el.CurrentBoundingRectangle() else {
+                    continue;
+                };
+                let x = r.left.max(wx);
+                let y = r.top.max(wy);
+                let x2 = r.right.min(wx + ww);
+                let y2 = r.bottom.min(wy + wh);
+                let w = x2 - x;
+                let h = y2 - y;
+                if w < 100 || h < 100 {
+                    continue;
+                }
+                let Ok(pattern) =
+                    el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                else {
+                    continue;
+                };
+                let v_scrollable = pattern
+                    .CurrentVerticallyScrollable()
+                    .map(|b| b.as_bool())
+                    .unwrap_or(false);
+                let h_scrollable = pattern
+                    .CurrentHorizontallyScrollable()
+                    .map(|b| b.as_bool())
+                    .unwrap_or(false);
+                if !v_scrollable && !h_scrollable {
+                    continue;
+                }
+                let v_view = pattern.CurrentVerticalViewSize().unwrap_or(0.0);
+                let h_view = pattern.CurrentHorizontalViewSize().unwrap_or(0.0);
+                let v_percent = pattern.CurrentVerticalScrollPercent().unwrap_or(-1.0);
+                let h_percent = pattern.CurrentHorizontalScrollPercent().unwrap_or(-1.0);
+                let v_ok = v_scrollable && v_view > 5.0 && v_percent >= 0.0;
+                let h_ok = h_scrollable && h_view > 5.0 && h_percent >= 0.0;
+                if !v_ok && !h_ok {
+                    continue;
+                }
+                let rect = (x, y, w, h);
+                let contains_cursor = has_cursor
+                    && cursor.x >= x
+                    && cursor.x < x2
+                    && cursor.y >= y
+                    && cursor.y < y2;
+                let area = w as i64 * h as i64;
+                let replace = match &best {
+                    None => true,
+                    Some(prev) => {
+                        if contains_cursor && !prev.contains_cursor {
+                            true
+                        } else if contains_cursor == prev.contains_cursor {
+                            if contains_cursor {
+                                area < prev.area
+                            } else {
+                                area > prev.area
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if replace {
+                    best = Some(Candidate {
+                        area,
+                        contains_cursor,
+                        rect,
+                        pattern,
+                        v_scrollable: v_ok,
+                        h_scrollable: h_ok,
+                        v_percent,
+                        h_percent,
+                        v_view,
+                        h_view,
+                    });
+                }
+            }
+            let best = best?;
+            Some(Self {
+                _uia: uia,
+                pattern: best.pattern,
+                rect: best.rect,
+                v_scrollable: best.v_scrollable,
+                h_scrollable: best.h_scrollable,
+                last_v: best.v_percent,
+                last_h: best.h_percent,
+                v_view: best.v_view,
+                h_view: best.h_view,
+                accum_x: 0.0,
+                accum_y: 0.0,
+                cursor_outside_since: None,
+            })
+        }
+    }
+
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    pub fn poll(&mut self) -> Option<(i32, i32)> {
+        unsafe {
+            let mut cursor = POINT::default();
+            let has_cursor = GetCursorPos(&mut cursor).is_ok();
+            let inside = !has_cursor
+                || (cursor.x >= self.rect.0
+                    && cursor.x < self.rect.0 + self.rect.2
+                    && cursor.y >= self.rect.1
+                    && cursor.y < self.rect.1 + self.rect.3);
+            if !inside {
+                let since = *self.cursor_outside_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(250) {
+                    return None;
+                }
+            } else {
+                self.cursor_outside_since = None;
+            }
+            let v_percent = if self.v_scrollable {
+                self.pattern.CurrentVerticalScrollPercent().ok()?
+            } else {
+                -1.0
+            };
+            let h_percent = if self.h_scrollable {
+                self.pattern.CurrentHorizontalScrollPercent().ok()?
+            } else {
+                -1.0
+            };
+            let v_view = if self.v_scrollable {
+                self.pattern.CurrentVerticalViewSize().ok()?
+            } else {
+                0.0
+            };
+            let h_view = if self.h_scrollable {
+                self.pattern.CurrentHorizontalViewSize().ok()?
+            } else {
+                0.0
+            };
+            if self.v_scrollable && v_view > 0.0 {
+                self.v_view = v_view;
+            }
+            if self.h_scrollable && h_view > 0.0 {
+                self.h_view = h_view;
+            }
+            let mut dx = 0.0;
+            let mut dy = 0.0;
+            if self.v_scrollable && v_percent >= 0.0 && self.v_view > 0.0 {
+                let content_h = self.rect.3 as f64 / (self.v_view / 100.0);
+                let range_h = (content_h - self.rect.3 as f64).max(0.0);
+                let dp = v_percent - self.last_v;
+                if dp.abs() < 50.0 {
+                    dy += -(dp / 100.0) * range_h;
+                }
+                self.last_v = v_percent;
+            }
+            if self.h_scrollable && h_percent >= 0.0 && self.h_view > 0.0 {
+                let content_w = self.rect.2 as f64 / (self.h_view / 100.0);
+                let range_w = (content_w - self.rect.2 as f64).max(0.0);
+                let dp = h_percent - self.last_h;
+                if dp.abs() < 50.0 {
+                    dx += -(dp / 100.0) * range_w;
+                }
+                self.last_h = h_percent;
+            }
+            self.accum_x += dx;
+            self.accum_y += dy;
+            let ix = self.accum_x.trunc() as i32;
+            let iy = self.accum_y.trunc() as i32;
+            self.accum_x -= ix as f64;
+            self.accum_y -= iy as f64;
+            Some((ix, iy))
+        }
     }
 }
 
