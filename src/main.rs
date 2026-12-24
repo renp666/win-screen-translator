@@ -79,6 +79,7 @@ struct App {
     scroll_shift_total_x: i32,
     scroll_shift_total_y: i32,
     scroll_shift_ticks: u32,
+    scroll_shifted: bool,
     overlay_target_rect: Option<(i32, i32, i32, i32)>,
     edit_rects: Vec<(i32, i32, i32, i32)>,
     font_extra_px: i32,
@@ -362,6 +363,7 @@ fn run() -> Result<()> {
         scroll_shift_total_x: 0,
         scroll_shift_total_y: 0,
         scroll_shift_ticks: 0,
+        scroll_shifted: false,
         overlay_target_rect: None,
         edit_rects: Vec::new(),
         font_extra_px,
@@ -952,14 +954,18 @@ fn auto_tick(app: &mut App, force_poll: bool) {
                 app.auto_title = Some(title);
                 app.auto_dirty = true;
                 app.auto_last_change = Some(now);
-                util::log_line("auto: window title changed");
+                app.overlay.hide();
+                app.last_payload = None;
+                stop_scroll_timer(app);
+                app.scroll_shifted = false;
+                util::log_line("auto: window title changed; overlay hidden");
             }
             None => app.auto_title = Some(title),
             _ => {}
         }
     }
 
-    let scrolling = scroll::is_scrolling(800);
+    let scrolling = scroll::is_scrolling(1200);
     if scrolling {
         app.auto_last_change = Some(now);
         app.auto_dirty = true;
@@ -1090,11 +1096,33 @@ fn auto_tick(app: &mut App, force_poll: bool) {
                     if page_changed {
                         app.auto_last_change = Some(now);
                         app.auto_dirty = true;
-                        if scrolling {
+                        let structure_ratio = app
+                            .auto_structure_fingerprint
+                            .as_ref()
+                            .map(|prev| {
+                                let (_, _, c8, _, _, cells) =
+                                    auto::structure_change_stats(prev, &page_sfp);
+                                if cells > 0 {
+                                    c8 as f32 / cells as f32
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .unwrap_or(0.0);
+                        if !app.scroll_shifted && (color_ratio >= 0.5 || structure_ratio >= 0.5) {
+                            app.overlay.hide();
+                            app.last_payload = None;
+                            stop_scroll_timer(app);
+                            util::log_line(&format!(
+                                "auto: large page change ({:.0}% color, {:.0}% structure); overlay hidden",
+                                color_ratio * 100.0,
+                                structure_ratio * 100.0
+                            ));
+                        } else if scrolling {
                             util::log_line("auto: scrolling; content changed; overlay kept");
                         } else if color_ratio >= 0.12 {
                             util::log_line(&format!(
-                                "auto: large page change ({:.0}%); overlay kept",
+                                "auto: page change ({:.0}%); overlay kept",
                                 color_ratio * 100.0
                             ));
                         } else if structure_changed {
@@ -1110,6 +1138,7 @@ fn auto_tick(app: &mut App, force_poll: bool) {
                     }
                     app.auto_fingerprint = Some(fp);
                     app.auto_structure_fingerprint = Some(sfp);
+                    app.scroll_shifted = false;
                     if popup_changed {
                         handle_popup_change(
                             app,
@@ -1390,17 +1419,6 @@ fn handle_popup_change(
     strip_popup_patches(app, prev_popup_rects, popup_rects);
 }
 
-fn patch_center_in_screen_rect(
-    patch: &Patch,
-    screen_x: i32,
-    screen_y: i32,
-    rect: (i32, i32, i32, i32),
-) -> bool {
-    let cx = screen_x + patch.x + patch.w / 2;
-    let cy = screen_y + patch.y + patch.h / 2;
-    cx >= rect.0 && cx < rect.0 + rect.2 && cy >= rect.1 && cy < rect.1 + rect.3
-}
-
 fn stop_scroll_timer(app: &mut App) {
     if app.scroll_timer_on {
         unsafe {
@@ -1422,20 +1440,26 @@ fn shift_overlay(app: &mut App, dx: i32, dy: i32, scroll_rect: Option<(i32, i32,
     if dx == 0 && dy == 0 {
         return;
     }
-    if let Err(e) = app.overlay.shift(dx, dy, scroll_rect) {
+    let popup_rects = app.auto_popup_rects.clone();
+    if let Err(e) = app.overlay.shift(dx, dy, scroll_rect, &popup_rects) {
         util::log_line(&format!("scroll tracker: failed to shift overlay: {e:#}"));
         return;
     }
     if let Some(payload) = app.last_payload.as_mut() {
         if !app.scroll_classified {
-            if let Some(sr) = scroll_rect {
-                for p in &mut payload.patches {
-                    p.scrolls = patch_center_in_screen_rect(p, payload.screen_x, payload.screen_y, sr);
-                }
-            } else {
-                for p in &mut payload.patches {
-                    p.scrolls = true;
-                }
+            let screen_x = payload.screen_x;
+            let screen_y = payload.screen_y;
+            for p in &mut payload.patches {
+                let cx = screen_x + p.x + p.w / 2;
+                let cy = screen_y + p.y + p.h / 2;
+                let in_scroll = match scroll_rect {
+                    Some(sr) => cx >= sr.0 && cx < sr.0 + sr.2 && cy >= sr.1 && cy < sr.1 + sr.3,
+                    None => true,
+                };
+                let in_popup = popup_rects.iter().any(|&(rx, ry, rw, rh)| {
+                    cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh
+                });
+                p.scrolls = in_scroll && !in_popup;
             }
             app.scroll_classified = true;
         }
@@ -1449,10 +1473,11 @@ fn shift_overlay(app: &mut App, dx: i32, dy: i32, scroll_rect: Option<(i32, i32,
     app.scroll_shift_total_x += dx;
     app.scroll_shift_total_y += dy;
     app.scroll_shift_ticks += 1;
+    app.scroll_shifted = true;
 }
 
 fn scroll_tick(app: &mut App) {
-    if !app.auto_mode || !scroll::is_scrolling(800) {
+    if !app.auto_mode || !scroll::is_scrolling(1200) {
         stop_scroll_timer(app);
         return;
     }
@@ -1463,7 +1488,7 @@ fn scroll_tick(app: &mut App) {
         stop_scroll_timer(app);
         return;
     }
-    if !app.overlay.visible() || !app.auto_popup_rects.is_empty() {
+    if !app.overlay.visible() {
         return;
     }
     let Some(rect) = capture::client_rect_on_screen(fg).ok() else {
@@ -1579,7 +1604,7 @@ fn handle_ready(app: &mut App) {
         util::log_line("auto mode disabled; result discarded");
         return;
     }
-    if outcome.auto_requested && scroll::is_scrolling(800) {
+    if outcome.auto_requested && scroll::is_scrolling(1200) {
         util::log_line("scrolling; auto result discarded; overlay kept");
         app.auto_dirty = true;
         app.auto_last_change = Some(Instant::now());
@@ -1789,6 +1814,25 @@ fn check_auto_stability(app: &mut App, payload: &mut OverlayPayload) -> bool {
         payload.popup_fingerprint = cur.popup_fp;
         let changed = structure_changed || color_ratio >= 0.12;
         app.auto_dirty = changed;
+        let structure_ratio = stats
+            .map(|(_, _, c8, _, _, cells)| {
+                if cells > 0 {
+                    c8 as f32 / cells as f32
+                } else {
+                    0.0
+                }
+            })
+            .unwrap_or(0.0);
+        if color_ratio >= 0.5 || structure_ratio >= 0.5 {
+            app.overlay.hide();
+            app.last_payload = None;
+            stop_scroll_timer(app);
+            util::log_line(&format!(
+                "auto: large page change during translation ({:.0}% color, {:.0}% structure); overlay hidden",
+                color_ratio * 100.0,
+                structure_ratio * 100.0
+            ));
+        }
         if let Some((c4, c6, c8, c10, max_diff, cells)) = stats {
             util::log_line(&format!(
                 "auto: content changed during translation (cells {c4}/{c6}/{c8}/{c10} of {cells}, max diff {max_diff}); result discarded, will retranslate"

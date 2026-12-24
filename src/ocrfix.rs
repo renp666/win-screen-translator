@@ -191,8 +191,8 @@ fn fuzzy_correct(candidate: &str) -> Option<String> {
             best = Some((key.0, key.1, key.2, key.3, word.clone()));
         }
     }
-    let (d, same_first, same_len, rank, word) = best?;
-    if d == 1 && same_first == 1 && same_len == 1 && rank == usize::MAX {
+    let (_d, _same_first, _same_len, rank, word) = best?;
+    if rank == usize::MAX {
         return None;
     }
     Some(word)

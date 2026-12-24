@@ -249,24 +249,27 @@ impl Overlay {
         dx: i32,
         dy: i32,
         scroll_rect: Option<(i32, i32, i32, i32)>,
+        fixed_rects: &[(i32, i32, i32, i32)],
     ) -> Result<()> {
         if !self.visible || self.rendered.is_empty() {
             return Ok(());
         }
         if !self.scroll_classified {
-            if let Some(sr) = scroll_rect {
-                self.scroll_clip = Some((sr.0 - self.screen_x, sr.1 - self.screen_y, sr.2, sr.3));
-                for rp in &mut self.rendered {
-                    let cx = self.screen_x + rp.patch.x + rp.patch.w / 2;
-                    let cy = self.screen_y + rp.patch.y + rp.patch.h / 2;
-                    rp.scrolling =
-                        cx >= sr.0 && cx < sr.0 + sr.2 && cy >= sr.1 && cy < sr.1 + sr.3;
-                }
-            } else {
-                self.scroll_clip = None;
-                for rp in &mut self.rendered {
-                    rp.scrolling = true;
-                }
+            self.scroll_clip = scroll_rect
+                .map(|sr| (sr.0 - self.screen_x, sr.1 - self.screen_y, sr.2, sr.3));
+            for rp in &mut self.rendered {
+                let cx = self.screen_x + rp.patch.x + rp.patch.w / 2;
+                let cy = self.screen_y + rp.patch.y + rp.patch.h / 2;
+                let in_fixed = fixed_rects.iter().any(|&(rx, ry, rw, rh)| {
+                    cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh
+                });
+                rp.scrolling = !in_fixed
+                    && match scroll_rect {
+                        Some(sr) => {
+                            cx >= sr.0 && cx < sr.0 + sr.2 && cy >= sr.1 && cy < sr.1 + sr.3
+                        }
+                        None => true,
+                    };
             }
             self.scroll_classified = true;
         }

@@ -5,6 +5,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, WH_MOUSE_LL,
     WM_APP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
@@ -20,6 +21,10 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if code >= 0 {
         let msg = wparam.0 as u32;
         if msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL {
+            let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            if ctrl_down {
+                return CallNextHookEx(None, code, wparam, lparam);
+            }
             let start = START.get_or_init(Instant::now);
             let ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
             LAST_WHEEL_MS.store(ms.max(1), Ordering::Relaxed);

@@ -111,6 +111,7 @@ impl ScrollTracker {
                 self.uia_total_x += delta.0;
                 self.uia_total_y += delta.1;
             } else {
+                uia_view = None;
                 self.uia = None;
                 self.uia_retry_after = Some(Instant::now() + Duration::from_millis(500));
             }
@@ -196,6 +197,7 @@ impl ScrollTracker {
         let refined = estimate_shift(&prev, &cur, &region, sb_delta);
         let delta = match (refined, sb_delta) {
             (Some(d), _) => Some(d),
+            (None, Some((0, 0))) => None,
             (None, Some(d)) => Some(d),
             (None, None) => None,
         };
@@ -730,6 +732,9 @@ fn estimate_scrollbar_shift(
         return Some((0, 0));
     }
     let v = ((pv + cv) / 2.0).clamp(0.05, 0.95);
+    if v > 0.7 {
+        return None;
+    }
     let dy = -(thumb_dy / v).round() as i32;
     Some((0, dy))
 }
@@ -754,133 +759,315 @@ fn moving_bounds(
     if aw < 64 || ah < 64 {
         return None;
     }
-    let same_threshold = 20;
-    let shift_threshold = 25;
+    let same_threshold = 14;
+    let shift_threshold = 22;
     let mut left = ax;
     let mut right = ax + aw;
     let mut top = ay;
-    let bottom = ay + ah;
+    let mut bottom = ay + ah;
     if dy != 0 {
-        let row_moving = |y: i32| -> bool {
-            let py = y - dy;
+        let row_same_count = |y: i32| -> i32 {
             let mut count = 0;
             let mut x = ax;
             while x < ax + aw {
                 let c = gray_at(cur, x, y);
-                if (c - gray_at(prev, x, y)).abs() > same_threshold
-                    && (py < ay || py >= ay + ah || (c - gray_at(prev, x, py)).abs() <= shift_threshold)
-                {
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
                     count += 1;
-                    if count >= 2 {
-                        return true;
+                }
+                x += 8;
+            }
+            count
+        };
+        let row_moving = |y: i32| -> bool {
+            let py = y - dy;
+            if py < ay || py >= ay + ah {
+                return row_same_count(y) >= 2;
+            }
+            let mut same = 0;
+            let mut shift = 0;
+            let mut x = ax;
+            while x < ax + aw {
+                let c = gray_at(cur, x, y);
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    same += 1;
+                    if (c - gray_at(prev, x, py)).abs() <= shift_threshold {
+                        shift += 1;
                     }
                 }
                 x += 8;
             }
-            false
+            same >= 2 && shift >= 2
         };
-        let col_moving = |x: i32| -> bool {
+        let row_fixed_footer = |y: i32| -> bool {
+            let mut same = 0;
+            let mut x = ax;
+            while x < ax + aw {
+                let c = gray_at(cur, x, y);
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    same += 1;
+                    if same >= 2 {
+                        return false;
+                    }
+                }
+                x += 8;
+            }
+            true
+        };
+        let col_same_count = |x: i32| -> i32 {
             let mut count = 0;
             let mut y = ay;
             while y < ay + ah {
                 let c = gray_at(cur, x, y);
                 if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    count += 1;
+                }
+                y += 4;
+            }
+            count
+        };
+        let col_moving = |x: i32| -> bool {
+            let mut same = 0;
+            let mut shift = 0;
+            let mut y = ay;
+            while y < ay + ah {
+                let c = gray_at(cur, x, y);
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    same += 1;
                     let py = y - dy;
                     if py < ay || py >= ay + ah || (c - gray_at(prev, x, py)).abs() <= shift_threshold {
-                        count += 1;
-                        if count >= 2 {
-                            return true;
-                        }
+                        shift += 1;
                     }
                 }
                 y += 4;
             }
-            false
+            same >= 2 && shift >= 2
         };
+        let mut found_top = None;
         let mut y = ay;
-        while y < ay + ah {
-            if row_moving(y) {
-                top = y;
+        while y + 12 < ay + ah {
+            if row_moving(y) && row_moving(y + 4) && row_moving(y + 8) && row_moving(y + 12) {
+                found_top = Some(y);
                 break;
             }
             y += 4;
         }
+        if found_top.is_none() {
+            let mut y = ay;
+            while y + 12 < ay + ah {
+                if row_same_count(y) >= 2
+                    && row_same_count(y + 4) >= 2
+                    && row_same_count(y + 8) >= 2
+                    && row_same_count(y + 12) >= 2
+                {
+                    found_top = Some(y);
+                    break;
+                }
+                y += 4;
+            }
+        }
+        if let Some(t) = found_top {
+            top = t;
+        }
+        let mut found_left = None;
         let mut x = ax;
-        while x < ax + aw {
-            if col_moving(x) {
-                left = x;
+        while x + 8 < ax + aw {
+            if col_moving(x) && col_moving(x + 4) && col_moving(x + 8) {
+                found_left = Some(x);
                 break;
             }
             x += 4;
         }
+        if found_left.is_none() {
+            let mut x = ax;
+            while x + 8 < ax + aw {
+                if col_same_count(x) >= 2
+                    && col_same_count(x + 4) >= 2
+                    && col_same_count(x + 8) >= 2
+                {
+                    found_left = Some(x);
+                    break;
+                }
+                x += 4;
+            }
+        }
+        if let Some(l) = found_left {
+            left = l;
+        }
+        let mut found_right = None;
         let mut x = ax + aw - 4;
-        while x >= ax {
-            if col_moving(x) {
-                right = x + 4;
+        while x - 8 >= ax {
+            if col_moving(x) && col_moving(x - 4) && col_moving(x - 8) {
+                found_right = Some(x + 4);
                 break;
             }
             x -= 4;
         }
+        if found_right.is_none() {
+            let mut x = ax + aw - 4;
+            while x - 8 >= ax {
+                if col_same_count(x) >= 2
+                    && col_same_count(x - 4) >= 2
+                    && col_same_count(x - 8) >= 2
+                {
+                    found_right = Some(x + 4);
+                    break;
+                }
+                x -= 4;
+            }
+        }
+        if let Some(r) = found_right {
+            right = r;
+        }
+        let mut footer_top = ay + ah;
+        let mut y = ay + ah - 4;
+        while y >= ay {
+            if row_fixed_footer(y) {
+                footer_top = y;
+                y -= 4;
+            } else {
+                break;
+            }
+        }
+        if footer_top < ay + ah && ay + ah - footer_top >= 12 {
+            bottom = footer_top;
+        }
     } else if dx != 0 {
-        let row_moving = |y: i32| -> bool {
+        let row_same_count = |y: i32| -> i32 {
             let mut count = 0;
             let mut x = ax;
             while x < ax + aw {
                 let c = gray_at(cur, x, y);
                 if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    count += 1;
+                }
+                x += 4;
+            }
+            count
+        };
+        let row_moving = |y: i32| -> bool {
+            let mut same = 0;
+            let mut shift = 0;
+            let mut x = ax;
+            while x < ax + aw {
+                let c = gray_at(cur, x, y);
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    same += 1;
                     let px = x - dx;
                     if px < ax || px >= ax + aw || (c - gray_at(prev, px, y)).abs() <= shift_threshold {
-                        count += 1;
-                        if count >= 2 {
-                            return true;
-                        }
+                        shift += 1;
                     }
                 }
                 x += 4;
             }
-            false
+            same >= 2 && shift >= 2
         };
-        let col_moving = |x: i32| -> bool {
-            let px = x - dx;
+        let col_same_count = |x: i32| -> i32 {
             let mut count = 0;
             let mut y = ay;
             while y < ay + ah {
                 let c = gray_at(cur, x, y);
-                if (c - gray_at(prev, x, y)).abs() > same_threshold
-                    && (px < ax || px >= ax + aw || (c - gray_at(prev, px, y)).abs() <= shift_threshold)
-                {
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
                     count += 1;
-                    if count >= 2 {
-                        return true;
+                }
+                y += 8;
+            }
+            count
+        };
+        let col_moving = |x: i32| -> bool {
+            let px = x - dx;
+            if px < ax || px >= ax + aw {
+                return col_same_count(x) >= 2;
+            }
+            let mut same = 0;
+            let mut shift = 0;
+            let mut y = ay;
+            while y < ay + ah {
+                let c = gray_at(cur, x, y);
+                if (c - gray_at(prev, x, y)).abs() > same_threshold {
+                    same += 1;
+                    if (c - gray_at(prev, px, y)).abs() <= shift_threshold {
+                        shift += 1;
                     }
                 }
                 y += 8;
             }
-            false
+            same >= 2 && shift >= 2
         };
+        let mut found_top = None;
         let mut y = ay;
-        while y < ay + ah {
-            if row_moving(y) {
-                top = y;
+        while y + 12 < ay + ah {
+            if row_moving(y) && row_moving(y + 4) && row_moving(y + 8) && row_moving(y + 12) {
+                found_top = Some(y);
                 break;
             }
             y += 4;
         }
+        if found_top.is_none() {
+            let mut y = ay;
+            while y + 12 < ay + ah {
+                if row_same_count(y) >= 2
+                    && row_same_count(y + 4) >= 2
+                    && row_same_count(y + 8) >= 2
+                    && row_same_count(y + 12) >= 2
+                {
+                    found_top = Some(y);
+                    break;
+                }
+                y += 4;
+            }
+        }
+        if let Some(t) = found_top {
+            top = t;
+        }
+        let mut found_left = None;
         let mut x = ax;
-        while x < ax + aw {
-            if col_moving(x) {
-                left = x;
+        while x + 8 < ax + aw {
+            if col_moving(x) && col_moving(x + 4) && col_moving(x + 8) {
+                found_left = Some(x);
                 break;
             }
             x += 4;
         }
+        if found_left.is_none() {
+            let mut x = ax;
+            while x + 8 < ax + aw {
+                if col_same_count(x) >= 2
+                    && col_same_count(x + 4) >= 2
+                    && col_same_count(x + 8) >= 2
+                {
+                    found_left = Some(x);
+                    break;
+                }
+                x += 4;
+            }
+        }
+        if let Some(l) = found_left {
+            left = l;
+        }
+        let mut found_right = None;
         let mut x = ax + aw - 4;
-        while x >= ax {
-            if col_moving(x) {
-                right = x + 4;
+        while x - 8 >= ax {
+            if col_moving(x) && col_moving(x - 4) && col_moving(x - 8) {
+                found_right = Some(x + 4);
                 break;
             }
             x -= 4;
+        }
+        if found_right.is_none() {
+            let mut x = ax + aw - 4;
+            while x - 8 >= ax {
+                if col_same_count(x) >= 2
+                    && col_same_count(x - 4) >= 2
+                    && col_same_count(x - 8) >= 2
+                {
+                    found_right = Some(x + 4);
+                    break;
+                }
+                x -= 4;
+            }
+        }
+        if let Some(r) = found_right {
+            right = r;
         }
     }
     if right - left < 32 || bottom - top < 32 {
