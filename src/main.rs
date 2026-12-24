@@ -915,7 +915,7 @@ fn auto_tick(app: &mut App) {
                                 .as_ref()
                                 .map(|prev| auto::structure_change_stats(prev, &sfp))
                                 .unwrap_or((0, 0, 0, 0, 0, 0));
-                            if app.overlay.visible() {
+                            if app.overlay.visible() && c6 >= 20 {
                                 app.overlay.hide();
                                 util::log_line(&format!(
                                     "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff}); overlay hidden"

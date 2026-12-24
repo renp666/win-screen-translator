@@ -60,6 +60,11 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.8 升级亮点
+
+1. **减少聊天页小变化闪烁**：仅在结构变化较大（至少 20 个结构格变化）或颜色变化 ≥ 12% 时立即隐藏旧浮层；聊天页侧栏/状态等小变化不再反复隐藏/显示浮层，页面切换或布局大幅变化仍会立即隐藏旧译文。
+2. **版本号**：按递增规则从 0.2.7 升到 0.2.8，未跳到 2.0。
+
 ## 0.2.7 升级亮点
 
 1. **翻译结果稳定性校验**：翻译完成后先比较当前画面指纹，若页面仍在加载/布局变化则丢弃旧结果并隐藏旧浮层，不再先显示错位译文、等几秒后才重翻对齐。
@@ -124,7 +129,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.7) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.8) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。
