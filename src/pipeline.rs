@@ -21,6 +21,8 @@ pub fn run(
     fallback_mask_rects: &[(i32, i32, i32, i32)],
     font_extra_px: i32,
     exclude_ai_output: bool,
+    web_style: bool,
+    filter_code_regions: bool,
 ) -> Result<OverlayPayload> {
     let started = Instant::now();
     let hwnd = hwnd_from_raw(target_raw);
@@ -45,6 +47,11 @@ pub fn run(
     let edit_rects = uia::edit_rects(hwnd);
     let ai_rects = if exclude_ai_output {
         uia::ai_output_rects(hwnd, (sx, sy, w, h))
+    } else {
+        Vec::new()
+    };
+    let special_rects = if filter_code_regions {
+        uia::special_rects(hwnd, (sx, sy, w, h))
     } else {
         Vec::new()
     };
@@ -79,6 +86,7 @@ pub fn run(
             edit_rects
                 .iter()
                 .chain(ai_rects.iter())
+                .chain(special_rects.iter())
                 .any(|&(rx, ry, rw, rh)| lcx >= rx && lcx < rx + rw && lcy >= ry && lcy < ry + rh)
         })
         .collect();
@@ -159,7 +167,12 @@ pub fn run(
                 text: target_text.to_string(),
                 bg,
                 fg,
-                font_px: (((line.h as f32) * 0.78).round() as i32 + font_extra_px).clamp(13, 44),
+                font_px: if web_style {
+                    (((line.h as f32) * 0.78).round() as i32).clamp(10, 44)
+                } else {
+                    (((line.h as f32) * 0.78).round() as i32 + font_extra_px).clamp(13, 44)
+                },
+                font_weight: if web_style { 400 } else { 600 },
                 pad_left: if line_popup.is_some() { 8 } else { 3 },
             });
             translated_count += 1;
@@ -173,6 +186,7 @@ pub fn run(
     let mut fp_exclude: Vec<(i32, i32, i32, i32)> = exclude_screen_rects.to_vec();
     fp_exclude.extend_from_slice(&edit_rects);
     fp_exclude.extend_from_slice(&ai_rects);
+    fp_exclude.extend_from_slice(&special_rects);
     if !cap.printwindow {
         for p in &patches {
             fp_exclude.push((sx + p.x, sy + p.y, p.w, p.h));
@@ -196,6 +210,7 @@ pub fn run(
         patches,
         edit_rects,
         ai_rects,
+        special_rects,
         fingerprint,
     })
 }

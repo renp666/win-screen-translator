@@ -209,6 +209,230 @@ struct AiCacheEntry {
 
 static AI_CACHE: OnceLock<Mutex<HashMap<isize, AiCacheEntry>>> = OnceLock::new();
 
+
+const SPECIAL_CLASS_PATTERNS: &[&str] = &[
+    "overviewtable",
+    "react-directory-row",
+    "react-directory-commit",
+    "directory-row",
+    "directory-tree",
+    "react-tree",
+    "treeview",
+    "file-tree",
+    "tree-view",
+    "file-list",
+    "repo-file-list",
+    "explorer-view",
+    "file-explorer",
+    "react-code",
+    "react-line-numbers",
+    "reactblob",
+    "react-blob",
+    "blobcontent",
+    "blob-code",
+    "blob-wrapper",
+    "highlight",
+    "hljs",
+    "shiki",
+    "prism-code",
+    "code-block",
+    "code-line",
+    "code-lines",
+    "code-viewer",
+    "code-editor",
+    "source-code",
+    "codemirror",
+    "cm-editor",
+    "cm-content",
+    "cm-scroller",
+    "monaco-editor",
+    "ace_editor",
+    "ace_content",
+    "scintilla",
+    "editorcomponent",
+    "xterm",
+    "termcontrol",
+    "terminal",
+    "console-output",
+    "console-view",
+    "log-viewer",
+    "json-viewer",
+    "diff-view",
+    "react-diff-view",
+];
+
+fn is_special_class(class: &str) -> bool {
+    for token in class.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if lower.contains("--") || lower.contains('[') || lower.contains("var(") {
+            continue;
+        }
+        for p in SPECIAL_CLASS_PATTERNS {
+            if lower == *p
+                || lower.starts_with(&format!("{p}-"))
+                || lower.starts_with(&format!("{p}_"))
+                || lower.ends_with(p)
+                || lower.contains(&format!("{p}-"))
+                || lower.contains(&format!("{p}_"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_special_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("folders and files")
+        || lower.contains("repository files")
+        || lower.contains("file tree")
+        || lower.contains("file list")
+        || lower.contains("file content")
+}
+
+fn compute_special_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(e) => {
+                util::log_line(&format!("UIA special CoCreateInstance failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let root = match uia.ElementFromHandle(hwnd) {
+            Ok(r) => r,
+            Err(e) => {
+                util::log_line(&format!("UIA special ElementFromHandle failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let cond = match uia.CreateTrueCondition() {
+            Ok(c) => c,
+            Err(e) => {
+                util::log_line(&format!("UIA special condition failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let arr = match root.FindAll(TreeScope_Descendants, &cond) {
+            Ok(a) => a,
+            Err(e) => {
+                util::log_line(&format!("UIA special FindAll failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let (wx, wy, ww, wh) = window_rect;
+        if ww <= 0 || wh <= 0 {
+            return Vec::new();
+        }
+        let max_w = (ww as f32 * 0.96) as i32;
+        let max_h = (wh as f32 * 0.96) as i32;
+        let window_area = ww as i64 * wh as i64;
+        let len = arr.Length().unwrap_or(0);
+        let mut candidates: Vec<Rect> = Vec::new();
+        for i in 0..len {
+            let Ok(el) = arr.GetElement(i) else {
+                continue;
+            };
+            if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(r) = el.CurrentBoundingRectangle() else {
+                continue;
+            };
+            let x = r.left;
+            let y = r.top;
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            if w < 80 || h < 18 {
+                continue;
+            }
+            if w >= max_w && h >= max_h {
+                continue;
+            }
+            let ix1 = x.max(wx);
+            let iy1 = y.max(wy);
+            let ix2 = (x + w).min(wx + ww);
+            let iy2 = (y + h).min(wy + wh);
+            if ix2 <= ix1 || iy2 <= iy1 {
+                continue;
+            }
+            let class = el.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
+            let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            if is_special_class(&class) || is_special_name(&name) {
+                let lower_class = class.to_ascii_lowercase();
+                let lower_name = name.to_ascii_lowercase();
+                let is_directory_table = lower_class.contains("overviewtable")
+                    || lower_name.contains("folders and files");
+                let top = if is_directory_table {
+                    (iy1 - 72).max(wy)
+                } else {
+                    iy1
+                };
+                let rect = (ix1, top, ix2 - ix1, iy2 - top);
+                if rect.2 as i64 * rect.3 as i64 > window_area * 9 / 10 {
+                    continue;
+                }
+                candidates.push(rect);
+            }
+        }
+        candidates.sort_by_key(|r| -(r.2 as i64 * r.3 as i64));
+        candidates.dedup();
+        let mut rects: Vec<Rect> = Vec::new();
+        for rect in candidates {
+            if rects.iter().any(|outer| rect_contains(outer, &rect)) {
+                continue;
+            }
+            rects.push(rect);
+            if rects.len() >= 16 {
+                break;
+            }
+        }
+        rects
+    }
+}
+
+#[derive(Clone)]
+struct SpecialCacheEntry {
+    window_rect: Rect,
+    rects: Vec<Rect>,
+    at: Instant,
+}
+
+static SPECIAL_CACHE: OnceLock<Mutex<HashMap<isize, SpecialCacheEntry>>> = OnceLock::new();
+
+pub fn special_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
+    let key = hwnd.0 as isize;
+    let cache = SPECIAL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(entry) = map.get(&key) {
+            if entry.window_rect == window_rect && entry.at.elapsed() < Duration::from_secs(3) {
+                return entry.rects.clone();
+            }
+        }
+    }
+    let rects = compute_special_rects(hwnd, window_rect);
+    let previous = cache
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).map(|e| e.rects.clone()));
+    if previous.as_ref() != Some(&rects) && !rects.is_empty() {
+        util::log_line(&format!("UIA special regions: {} ({:?})", rects.len(), rects));
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(
+            key,
+            SpecialCacheEntry {
+                window_rect,
+                rects: rects.clone(),
+                at: Instant::now(),
+            },
+        );
+    }
+    rects
+}
+
 pub fn ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
     let key = hwnd.0 as isize;
     let cache = AI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));

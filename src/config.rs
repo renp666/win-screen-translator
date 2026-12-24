@@ -33,6 +33,7 @@ fn default_follow_apps() -> Vec<String> {
         "opera.exe",
         "vivaldi.exe",
         "arc.exe",
+        "quark.exe",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -45,6 +46,23 @@ fn default_ocr_language() -> String {
 
 fn default_mt_provider() -> String {
     "auto".to_string()
+}
+
+fn default_browser_apps() -> Vec<String> {
+    [
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "arc.exe",
+        "iexplore.exe",
+        "quark.exe",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 fn default_ai_apps() -> Vec<String> {
@@ -92,6 +110,12 @@ pub struct Config {
     pub translate_ai_output: bool,
     #[serde(default = "default_ai_apps")]
     pub ai_apps: Vec<String>,
+    #[serde(default = "default_browser_apps")]
+    pub browser_apps: Vec<String>,
+    #[serde(default = "default_true")]
+    pub web_match_style: bool,
+    #[serde(default = "default_true")]
+    pub filter_code_regions: bool,
 }
 
 impl Default for Config {
@@ -111,6 +135,9 @@ impl Default for Config {
             show_button: true,
             translate_ai_output: false,
             ai_apps: default_ai_apps(),
+            browser_apps: default_browser_apps(),
+            web_match_style: true,
+            filter_code_regions: true,
         }
     }
 }

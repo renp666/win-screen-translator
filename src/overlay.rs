@@ -18,6 +18,8 @@ pub struct Patch {
     #[serde(default)]
     pub font_px: i32,
     #[serde(default)]
+    pub font_weight: i32,
+    #[serde(default)]
     pub pad_left: i32,
 }
 
@@ -33,6 +35,8 @@ pub struct OverlayPayload {
     pub edit_rects: Vec<(i32, i32, i32, i32)>,
     #[serde(default)]
     pub ai_rects: Vec<(i32, i32, i32, i32)>,
+    #[serde(default)]
+    pub special_rects: Vec<(i32, i32, i32, i32)>,
     #[serde(skip)]
     pub fingerprint: Vec<u8>,
 }
@@ -271,16 +275,21 @@ unsafe fn render_patch(dc: HDC, patch: &Patch) -> Result<Vec<u8>> {
             } else {
                 (((patch.h - 4).max(8) as f32) * 0.78).round() as i32 + 4
             };
-            font_px = font_px.clamp(13, 44);
+            font_px = font_px.clamp(10, 44);
+            let font_weight = if patch.font_weight > 0 {
+                patch.font_weight
+            } else {
+                FW_SEMIBOLD.0 as i32
+            };
             let pad_left = if patch.pad_left > 0 { patch.pad_left } else { 3 };
             let mut chosen: Option<(HFONT, HGDIOBJ)> = None;
-            while font_px >= 13 {
+            while font_px >= 10 {
                 let font = CreateFontW(
                     -font_px,
                     0,
                     0,
                     0,
-                    FW_SEMIBOLD.0 as i32,
+                    font_weight,
                     0,
                     0,
                     0,
@@ -294,7 +303,7 @@ unsafe fn render_patch(dc: HDC, patch: &Patch) -> Result<Vec<u8>> {
                 let prev = SelectObject(dc, font.into());
                 let mut size = SIZE::default();
                 let measured = GetTextExtentPoint32W(dc, &text_u16, &mut size).as_bool();
-                let fits = !measured || (size.cx as i32) <= patch.w - pad_left - 3 || font_px <= 13;
+                let fits = !measured || (size.cx as i32) <= patch.w - pad_left - 3 || font_px <= 10;
                 if fits {
                     chosen = Some((font, prev));
                     break;

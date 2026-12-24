@@ -6,20 +6,22 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - 因此不受目标应用更新、页面布局变化影响，也不需要浏览器扩展。
 - 使用 Rust + Win32 + Windows 自带 WinRT OCR，单个 exe，无常驻后台服务。
 - 提供**常驻浮窗按钮**：点击开启“自动翻译”后，切换窗口或页面内容变化会自动重新翻译，无需每次按快捷键。
-- **随目标应用启动**：默认跟随 Capy 和常见浏览器（Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc），登录后由轻量守护进程等待目标应用；检测到目标应用启动时自动拉起/激活浮层并恢复自动翻译，目标应用退出时隐藏浮层和按钮并继续等待。可在托盘/按钮右键菜单中勾选或取消「随目标应用启动」，也可以在配置里自定义要跟随的 exe 列表。
+- **随目标应用启动**：默认跟随 Capy 和常见浏览器（Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc / Quark），登录后由轻量守护进程等待目标应用；检测到目标应用启动时自动拉起/激活浮层并恢复自动翻译，目标应用退出时隐藏浮层和按钮并继续等待。可在托盘/按钮右键菜单中勾选或取消「随目标应用启动」，也可以在配置里自定义要跟随的 exe 列表。
 - 支持翻译**说明文字/长句**（在线机翻兜底）和**鼠标悬浮 tooltip / 弹出菜单**（`PrintWindow` + 同进程弹窗合成捕获）。
 - **输入框不翻译**：通过 UI Automation 找出目标窗口中的 Edit 输入控件，跳过其区域内的 OCR 文本，并把输入框区域从自动翻译指纹中排除；在输入框里打字不会触发重翻，也不会被译文浮层遮挡。
 - **AI 回复内容默认不翻译**：对 Capy、ChatGPT、Claude 等 AI 应用，默认跳过会话/思考输出区域（仍翻译侧栏、按钮、设置等界面文案）；可在托盘/按钮右键菜单勾选「翻译 AI 回复内容」或配置 `translate_ai_output=true` 开启。
 - **滚动优化**：鼠标滚轮滚动或页面大幅变化时立即隐藏旧译文浮层，等待滚动停止后再重新翻译；滚动期间丢弃过期结果，避免重影和频繁重翻。
+- **代码/编辑器/终端等区域不翻译**：通过 UI Automation 识别 GitHub 仓库文件目录表（含最新提交标题行）、文件树、代码查看器/代码块、编辑器、终端、日志/JSON/diff 等区域，跳过 OCR 翻译并从自动翻译指纹中排除；GitHub 仓库页的代码目录和文件页的代码内容保持原文，页面导航、按钮、About 等界面文案仍会翻译。可在配置中用 `filter_code_regions=false` 关闭。
+- **网页译文样式贴合原文**：对浏览器窗口（`browser_apps`，默认 Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc / IE / Quark），译文默认按原 OCR 行高约 0.78 倍计算字号（不再额外加 `font_extra_px`），使用常规字重（400）而非半粗，前景色仍从原文像素采样，尽量贴近网页原字体大小和颜色；桌面应用保持原有半粗和 `font_extra_px` 逻辑。可用 `web_match_style=false` 关闭。
 - **0.2.0 起更名为 `win-screen-translator`**（原名 `capy-zh-overlay`）：仓库、exe、数据目录、启动项、互斥量同步迁移；旧版配置/缓存/状态会自动迁移，旧启动项会被清理。
 
 ## 界面截图
 
 以下均为实际运行效果，不是只截插件本身：
 
-![Capy 桌面端翻译效果（默认设置）：侧栏、按钮和设置卡片被翻译成中文，Agent 会话输出保持原文](docs/screenshot-capy.png)
+![Capy 设置页翻译效果（截图由用户提供）：侧栏设置项显示中文译文，主设置区保留原文](docs/screenshot-capy.png)
 
-![Microsoft Edge 浏览器页面翻译效果：无需浏览器扩展，直接覆盖中文译文](docs/screenshot-browser.png)
+![Microsoft Edge 浏览器页面翻译效果：无需浏览器扩展，直接覆盖中文译文，网页译文按原字号/字重/颜色匹配](docs/screenshot-browser.png)
 
 ![Tooltip 悬浮翻译](docs/screenshot-tooltip.png)
 
@@ -53,6 +55,13 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.2 升级亮点
+
+1. **代码/编辑器/终端等特殊区域过滤**：通过 UI Automation 识别 GitHub 仓库页文件目录表（`OverviewTable` / `Folders and files`，并向上扩展覆盖最新提交标题行）、文件树（`File Tree Navigation` / `prc-TreeView`）、代码查看器（`blobContentSection` / `reactBlobTextarea` / `react-code-*` / `blob-code` / `highlight` 等）、编辑器（CodeMirror / Monaco / Ace / Scintilla）、终端（xterm / TermControl）、日志/JSON/diff 查看器等区域；这些区域跳过 OCR 翻译，并从自动翻译指纹中排除，避免代码目录/代码内容被翻译或触发重翻。识别结果缓存 3 秒；可用 `filter_code_regions=false` 关闭。
+2. **网页译文样式匹配原文**：新增 `browser_apps`（默认包含 Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc / IE / Quark）和 `web_match_style`（默认 `true`）。对浏览器窗口，译文按原 OCR 行高约 0.78 倍计算字号（不再额外加 `font_extra_px`），使用常规字重 400，最小字号 10 px，前景色仍从原文像素采样；桌面应用保持原有半粗字重和 `font_extra_px` 逻辑。
+3. **截图更新**：README / Release 的 Capy 截图改为用户提供的 Capy 设置页图片。
+4. **版本号**：按递增规则从 0.2.1 升到 0.2.2，未跳到 2.0。
+
 ## 0.2.1 升级亮点
 
 1. **滚动防重影**：安装全局鼠标滚轮钩子；检测到滚轮滚动时立即隐藏旧浮层，并等待滚动停止约 350 ms 后再翻译；滚动期间到达的旧翻译结果会被丢弃。滚动条拖动/触控板/程序滚动等导致画面大范围变化（指纹变化 ≥ 12%）时也会立即隐藏旧浮层，避免旧译文停留在已滚走的位置。
@@ -76,7 +85,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.1) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.2) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。
@@ -120,7 +129,7 @@ cargo build --release
 - 每个译文块是**无边框直角**覆盖块，不再使用圆角卡片和描边；
 - 背景色取被覆盖文字周围像素的中位数（如果文字位于 tooltip/弹出窗口内，则取整个弹窗背景的中位数），尽量与原背景一致；
 - 前景色从原文字像素采样（保留原文字的灰色/彩色/高亮），采样不可靠时按背景亮度自动选深色/浅色；
-- 字体为 `Microsoft YaHei UI` **半粗字重**（`FW_SEMIBOLD`），字号按原 OCR 行高约 `0.78` 倍再 `+ font_extra_px`（默认 `+4 px`）估算，并自动缩小以适配宽度；浮窗按钮文字字号由 `button_font_px` 控制（默认 19 px）、半粗并居中显示；
+- 字体为 `Microsoft YaHei UI`：桌面应用使用**半粗字重**（`FW_SEMIBOLD`），字号按原 OCR 行高约 `0.78` 倍再 `+ font_extra_px`（默认 `+4 px`）估算；浏览器窗口（`web_match_style=true`）使用常规字重 `400`、字号按原 OCR 行高约 `0.78` 倍计算（不额外加 `font_extra_px`，最小 10 px），并自动缩小以适配宽度；浮窗按钮文字字号由 `button_font_px` 控制（默认 19 px）、半粗并居中显示；
 - 单行 tooltip 的译文块会扩展到整个 tooltip 区域（并向右留出少量余量），左侧留 8 px 内边距，避免原英文从边缘露出。
 
 ## 配置与环境变量
@@ -146,7 +155,8 @@ cargo build --release
     "brave.exe",
     "opera.exe",
     "vivaldi.exe",
-    "arc.exe"
+    "arc.exe",
+    "quark.exe"
   ],
   "exclude_apps": [],
   "ocr_language": "auto",
@@ -163,7 +173,20 @@ cargo build --release
     "Copilot.exe",
     "Perplexity.exe",
     "Gemini.exe"
-  ]
+  ],
+  "browser_apps": [
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "iexplore.exe",
+    "quark.exe"
+  ],
+  "web_match_style": true,
+  "filter_code_regions": true
 }
 ```
 
@@ -171,10 +194,10 @@ cargo build --release
 - `quit_hotkey`：退出热键；设为空字符串 `""` 可禁用退出热键（仍可用托盘/按钮菜单退出）。
 - `translate_sentences`：是否用在线机翻翻译说明文字/长句（默认 `true`）；设为 `false` 时只翻译词典/正则命中的 UI 标签和短标签。
 - `mt_email`：可选，填写邮箱后会作为 MyMemory 的 `de` 参数传入，提高匿名免费配额（默认空）。Google 端点不需要邮箱。
-- `font_extra_px`：译文相对原文字行高的额外字号（默认 `4`，允许范围 `-4` 到 `20`）；想整体调大/调小译文时改这里即可，无需重新编译。
+- `font_extra_px`：桌面应用译文相对原文字行高的额外字号（默认 `4`，允许范围 `-4` 到 `20`）；浏览器窗口在 `web_match_style=true` 时不加这个额外字号。想整体调大/调小桌面译文时改这里即可，无需重新编译。
 - `button_font_px`：右下角常驻浮窗按钮文字字号（默认 `19`，允许范围 `12` 到 `28`）。
 - `follow_capy`：是否启用「随目标应用启动」（默认 `true`）。保留旧字段名以兼容旧配置；开启时程序会写入/更新当前用户启动项（带 `--watch` 守护进程），守护进程等待 `follow_apps` 中的任意进程：启动时拉起/激活浮层并恢复自动翻译，全部退出时隐藏浮层和按钮；关闭时会删除启动项并让守护进程退出，浮窗按钮始终显示（除非 `show_button=false`）。也可以在托盘/按钮右键菜单中直接切换。
-- `follow_apps`：要跟随的进程名列表（大小写不敏感；可省略 `.exe`，程序会自动补全）。默认包含 Capy 和常见浏览器；可加入任意桌面应用，例如 `"Code.exe"`、`"Notepad.exe"`、`"WeChat.exe"`。设为空数组时按 `["Capy.exe"]` 处理。
+- `follow_apps`：要跟随的进程名列表（大小写不敏感；可省略 `.exe`，程序会自动补全）。默认包含 Capy 和常见浏览器（含 Quark）；可加入任意桌面应用，例如 `"Code.exe"`、`"Notepad.exe"`、`"WeChat.exe"`。设为空数组时按 `["Capy.exe"]` 处理。
 - `exclude_apps`：不翻译的进程名列表（例如 `["keepass.exe", "1password.exe"]`）。当前台窗口属于这些进程时，自动翻译会跳过并隐藏浮层；手动热键也不会翻译它们。
 - `ocr_language`：Windows OCR 识别语言。`"auto"`（默认）优先 `en-US` / `en-GB`，其次 `zh-Hans-CN` / `zh-CN`，最后使用用户配置语言；也可以指定 `"en-US"`、`"zh-Hans-CN"` 等。指定语言未安装时会记录日志并自动回退到 `auto`。
 - `mt_provider`：在线机翻服务链：
@@ -185,6 +208,9 @@ cargo build --release
 - `show_button`：是否显示常驻浮窗按钮（默认 `true`）。设为 `false` 后仍可用热键和托盘菜单；可在右键菜单中切换。
 - `translate_ai_output`：是否翻译 AI 应用的会话/思考输出内容（默认 `false`）。关闭时，程序通过 UIA 找到 AI 应用主内容区的可滚动会话容器，将其从 OCR 和自动翻译指纹中排除：侧栏、按钮、设置卡片等界面文案仍会翻译，但 Agent 的回复/思考/工具调用输出保持原文，也不会因为会话持续输出或滚动而触发重翻。开启后（或右键菜单勾选「翻译 AI 回复内容」）会翻译会话内容，并应用滚动防重影优化。
 - `ai_apps`：被识别为 AI 应用的进程名列表（默认包含 Capy、ChatGPT、Claude、豆包、Chatbox、Cherry Studio、Copilot、Perplexity、Gemini；可增删，大小写不敏感，可省略 `.exe`）。只有这些进程会应用 `translate_ai_output` 的会话区域排除；其他应用不受影响。
+- `browser_apps`：被识别为浏览器的进程名列表（默认包含 Chrome、Edge、Firefox、Brave、Opera、Vivaldi、Arc、IE、Quark；大小写不敏感，可省略 `.exe`）。浏览器窗口会应用网页译文样式匹配（`web_match_style`），并参与特殊区域过滤。
+- `web_match_style`：是否让浏览器窗口的译文样式尽量匹配原文（默认 `true`）。开启时字号按原 OCR 行高约 `0.78` 倍计算（不额外加 `font_extra_px`），使用常规字重 `400`，最小字号 10 px，前景色仍从原文像素采样；设为 `false` 时浏览器也使用桌面应用的半粗字重和 `font_extra_px` 逻辑。
+- `filter_code_regions`：是否过滤代码/编辑器/终端等特殊区域（默认 `true`）。开启时通过 UI Automation 识别 GitHub 仓库文件目录表（含最新提交标题行）、文件树、代码查看器/代码块、编辑器、终端、日志/JSON/diff 等区域，跳过 OCR 翻译并从自动翻译指纹中排除；设为 `false` 可关闭。
 - 支持的修饰键：`Ctrl`、`Alt`、`Shift`、`Win`；主按键支持 `A`–`Z`、`0`–`9`、`F1`–`F24`、`Space`、`Tab`、`Enter`、`Esc`、`Delete`、`Insert`、`Home`、`End`、`PageUp`、`PageDown`、方向键以及常见符号键（`-`、`=`、`[`、`]`、`;`、`'`、`,`、`.`、`/`、`` ` `` 等）。
 - 修改配置后需要退出并重新启动程序生效；托盘/按钮右键「编辑配置文件」可直接打开 `config.json`，「打开配置目录」可打开数据目录。
 - 如果配置的翻译热键全部注册失败（例如被其他程序占用），启动时会弹窗提示并写入 `overlay.log`。
@@ -215,7 +241,7 @@ cargo build --release
 
 本地数据目录：`%LOCALAPPDATA%\win-screen-translator\`（旧目录 `%LOCALAPPDATA%\capy-zh-overlay\` 首次启动自动迁移）
 
-- `config.json`：快捷键、说明文字机翻开关、MyMemory 邮箱、译文字号、浮窗按钮字号、跟随/排除应用、OCR 语言、翻译服务、是否显示按钮
+- `config.json`：快捷键、说明文字机翻开关、MyMemory 邮箱、译文字号、浮窗按钮字号、跟随/排除应用、AI 应用、浏览器列表、网页样式匹配、代码区域过滤、OCR 语言、翻译服务、是否显示按钮
 - `state.json`：浮窗按钮位置与自动翻译开关状态
 - `overlay.log`：启动、耗时、错误日志（不记录 OCR 全文）
 - `cache.json`：Google / MyMemory 返回的翻译缓存，避免重复请求
@@ -245,6 +271,7 @@ cargo build --release
    - `mt_provider="auto"` 时先请求 Google Translate 免费端点 `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=...`，失败/无结果/配额用尽时回退 MyMemory `https://api.mymemory.translated.net/get`；
    - 某个服务连续失败 3 次或返回 429/配额用尽后，本次会话暂停该服务；另一个服务仍可用时继续兜底；全部不可用时词典/正则仍可用。
 7. 含中日韩字符的行默认跳过，不翻译（避免把已是中文的内容再翻一遍）；英文行中误识的少量 CJK 噪声会先被清理。
+8. **特殊区域过滤**：通过 UIA 识别代码目录/文件树/代码查看器/编辑器/终端/日志/JSON/diff 等区域，跳过 OCR 翻译和指纹；GitHub 仓库页目录表会向上扩展覆盖最新提交标题行。识别结果缓存 3 秒，窗口尺寸变化时刷新。
 
 重建词典：
 

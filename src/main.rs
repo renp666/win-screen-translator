@@ -69,6 +69,9 @@ struct App {
     show_button: bool,
     translate_ai_output: bool,
     ai_rects: Vec<(i32, i32, i32, i32)>,
+    web_match_style: bool,
+    filter_code_regions: bool,
+    special_rects: Vec<(i32, i32, i32, i32)>,
     target_running: bool,
     last_target_check: Option<Instant>,
     tray_tip_base: String,
@@ -168,8 +171,11 @@ fn run() -> Result<()> {
     let show_button = cfg.show_button;
     let translate_ai_output = cfg.translate_ai_output;
     let ai_apps = capy::normalize_apps(&cfg.ai_apps);
+    let browser_apps = capy::normalize_apps(&cfg.browser_apps);
+    let web_match_style = cfg.web_match_style;
+    let filter_code_regions = cfg.filter_code_regions;
     util::log_line(&format!(
-        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}, follow_apps=[{}], exclude_apps=[{}], ocr_language='{}', mt_provider='{}', show_button={}, translate_ai_output={}, ai_apps=[{}]",
+        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}, follow_apps=[{}], exclude_apps=[{}], ocr_language='{}', mt_provider='{}', show_button={}, translate_ai_output={}, ai_apps=[{}], browser_apps=[{}], web_match_style={}, filter_code_regions={}",
         cfg.hotkey,
         cfg.quit_hotkey,
         font_extra_px,
@@ -181,11 +187,15 @@ fn run() -> Result<()> {
         mt_provider,
         show_button,
         translate_ai_output,
-        ai_apps.join(", ")
+        ai_apps.join(", "),
+        browser_apps.join(", "),
+        web_match_style,
+        filter_code_regions
     ));
     ocr::set_preferred_language(&ocr_language);
     capy::set_exclude_apps(&exclude_apps);
     capy::set_ai_apps(&ai_apps);
+    capy::set_browser_apps(&browser_apps);
     if follow_capy {
         match autostart::enable() {
             Ok(()) => util::log_line("auto-start registry entry enabled"),
@@ -330,6 +340,9 @@ fn run() -> Result<()> {
         show_button,
         translate_ai_output,
         ai_rects: Vec::new(),
+        web_match_style,
+        filter_code_regions,
+        special_rects: Vec::new(),
         target_running,
         last_target_check: None,
         tray_tip_base: tip,
@@ -511,6 +524,8 @@ fn begin_translation(app: &mut App, target: HWND, auto_requested: bool) {
         app.overlay.hide();
     }
     let exclude_ai_output = !app.translate_ai_output && capy::is_ai_app_hwnd(target);
+    let web_style = app.web_match_style && capy::is_browser_hwnd(target);
+    let filter_code_regions = app.filter_code_regions;
     let translator = app.translator.clone();
     let shared = app.shared.clone();
     let busy = app.busy.clone();
@@ -544,6 +559,8 @@ fn begin_translation(app: &mut App, target: HWND, auto_requested: bool) {
             &fallback_mask_rects,
             font_extra_px,
             exclude_ai_output,
+            web_style,
+            filter_code_regions,
         ) {
             Ok(payload) => WorkerOutcome {
                 target: target_raw,
@@ -580,6 +597,7 @@ fn set_auto_mode(app: &mut App, on: bool) {
     save_ui_state(app);
     app.edit_rects.clear();
     app.ai_rects.clear();
+    app.special_rects.clear();
     if on {
         app.auto_target = None;
         app.auto_title = None;
@@ -635,6 +653,7 @@ fn check_target_state(app: &mut App) {
         }
         app.edit_rects.clear();
         app.ai_rects.clear();
+        app.special_rects.clear();
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
@@ -652,6 +671,7 @@ fn check_target_state(app: &mut App) {
         app.button.set_visible(false);
         app.edit_rects.clear();
         app.ai_rects.clear();
+        app.special_rects.clear();
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
@@ -689,6 +709,7 @@ fn set_follow_capy(app: &mut App, on: bool) {
     app.overlay.hide();
     app.edit_rects.clear();
     app.ai_rects.clear();
+    app.special_rects.clear();
     app.auto_target = None;
     app.auto_title = None;
     app.auto_fingerprint = None;
@@ -730,6 +751,7 @@ fn set_translate_ai_output(app: &mut App, on: bool) {
     app.overlay.hide();
     app.edit_rects.clear();
     app.ai_rects.clear();
+    app.special_rects.clear();
     app.auto_target = None;
     app.auto_title = None;
     app.auto_fingerprint = None;
@@ -771,6 +793,7 @@ fn auto_tick(app: &mut App) {
         app.last_target = Some(target_raw);
         app.edit_rects.clear();
         app.ai_rects.clear();
+        app.special_rects.clear();
         app.overlay.hide();
         app.auto_fingerprint = None;
         app.auto_dirty = true;
@@ -820,6 +843,7 @@ fn auto_tick(app: &mut App) {
                     };
                     exclusions.extend_from_slice(&app.edit_rects);
                     exclusions.extend_from_slice(&app.ai_rects);
+                    exclusions.extend_from_slice(&app.special_rects);
                     if !cap.printwindow {
                         exclusions.extend_from_slice(app.overlay.patch_rects());
                     }
@@ -980,6 +1004,7 @@ fn handle_ready(app: &mut App) {
             }
             app.edit_rects = payload.edit_rects.clone();
             app.ai_rects = payload.ai_rects.clone();
+            app.special_rects = payload.special_rects.clone();
             if payload.patches.is_empty() {
                 util::log_line("no translatable text found; overlay not shown");
                 app.overlay.hide();
@@ -1028,6 +1053,7 @@ fn finish_auto_show(app: &mut App, payload: &OverlayPayload) {
         };
         exclusions.extend_from_slice(&payload.edit_rects);
         exclusions.extend_from_slice(&payload.ai_rects);
+        exclusions.extend_from_slice(&payload.special_rects);
         if !cap.printwindow {
             for p in &payload.patches {
                 exclusions.push((payload.screen_x + p.x, payload.screen_y + p.y, p.w, p.h));
@@ -1072,6 +1098,7 @@ fn check_overlay_target(app: &mut App) {
             app.overlay.hide();
             app.edit_rects.clear();
             app.ai_rects.clear();
+            app.special_rects.clear();
             util::log_line("overlay hidden: target window geometry changed");
         }
     }

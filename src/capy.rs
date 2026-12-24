@@ -141,3 +141,21 @@ pub fn is_ai_app_hwnd(hwnd: HWND) -> bool {
         .map(|name| list.iter().any(|n| n.eq_ignore_ascii_case(&name)))
         .unwrap_or(false)
 }
+
+static BROWSER_APPS: OnceLock<Vec<String>> = OnceLock::new();
+
+pub fn set_browser_apps(apps: &[String]) {
+    let _ = BROWSER_APPS.set(normalize_apps(apps));
+}
+
+pub fn is_browser_hwnd(hwnd: HWND) -> bool {
+    let Some(list) = BROWSER_APPS.get() else {
+        return false;
+    };
+    if list.is_empty() {
+        return false;
+    }
+    process_name_for_hwnd(hwnd)
+        .map(|name| list.iter().any(|n| n.eq_ignore_ascii_case(&name)))
+        .unwrap_or(false)
+}
