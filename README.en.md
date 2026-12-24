@@ -1,0 +1,38 @@
+# Windows Screen Translator (win-screen-translator)
+
+**Windows screen translator / OCR overlay** — real-time English-to-Chinese translation overlay for browsers, the Capy desktop app, and any foreground Windows app. No browser extension, no injection, no restart, single exe.
+
+[中文说明](README.md)
+
+## Features
+
+- **OCR + dictionary + machine translation**: Windows built-in WinRT OCR, ~2,400 built-in UI terms, custom dictionary, regex rules, and Google/MyMemory fallback.
+- **Transparent overlay**: always-on-top, click-through, borderless overlay; sampled background/foreground colors and typography matched to the original UI.
+- **Auto translation**: floating toggle button, tray menu, hotkeys, and automatic re-translation when the foreground window or page changes.
+- **Follow target apps**: Capy, Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, Quark, or any custom exe.
+- **Skip input fields**: UI Automation excludes Edit controls from OCR and fingerprinting.
+- **AI output excluded by default**: Capy/ChatGPT/Claude chat output is skipped while sidebars, buttons, and settings pages are translated; can be enabled in the tray menu or config.
+- **Scroll anti-ghosting**: hides stale overlays while scrolling and waits for scrolling to stop before retranslating.
+- **Code/editor/terminal filtering**: GitHub repository file directory (including latest commit header), file tree, code viewer/code blocks, editors, terminals, logs/JSON/diff viewers are excluded from translation.
+- **Web typography matching**: browser text uses regular weight (400), row-median word-height font sizing, and sampled foreground colors.
+- **Single exe**: Rust + Win32 + Windows OCR; no background service.
+
+## Download
+
+- [Releases](https://github.com/renp666/win-screen-translator/releases)
+- [dist/win-screen-translator.exe](dist/win-screen-translator.exe) (Windows 10 1809+ / Windows 11 x64)
+
+## Configuration
+
+Config file: `%LOCALAPPDATA%\win-screen-translator\config.json`
+
+- `hotkey`: default `Alt+Shift+T` (translate/hide)
+- `quit_hotkey`: default `Alt+Shift+X`
+- `translate_ai_output`: default `false`
+- `browser_apps`: browser process list for web typography matching
+- `web_match_style`: default `true`
+- `filter_code_regions`: default `true`
+
+## Keywords
+
+Windows screen translator, screen translation, screen translator app, OCR overlay, OCR translation, real-time translation, English to Chinese, browser translation, web page translator, desktop translator, transparent overlay, click-through overlay, Capy translation, Capy Chinese, AI output translation, GitHub code region filter, Rust, Win32, Windows OCR, Windows 10, Windows 11.

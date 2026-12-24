@@ -1,5 +1,9 @@
 # Windows 屏幕翻译（win-screen-translator）
 
+**English**: Windows screen translator / OCR overlay — real-time English-to-Chinese translation overlay for browsers, Capy desktop app, and any foreground Windows app. No browser extension, no injection, single exe. See [README.en.md](README.en.md).
+
+**搜索关键词 / Search keywords**：Windows 屏幕翻译、屏幕翻译、屏幕取词翻译、OCR 翻译、桌面翻译、浏览器翻译、网页翻译、实时翻译、悬浮翻译、透明浮层、点击穿透、Capy 中文、Capy 汉化、Capy 翻译、AI 回复不翻译、GitHub 代码目录不翻译、Windows screen translator、OCR overlay、real-time translation、browser translation、desktop translator、Win32、Rust、English to Chinese。
+
 Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器、Capy 桌面客户端、Electron 应用、Win32/UWP 桌面应用等）的窗口画面做 OCR，把识别出的英文界面文字、说明文字、按钮、菜单和悬浮提示实时翻译成中文，并用一个**透明、置顶、鼠标点击穿透、无边框**的浮层覆盖在原文字上方，译文样式尽量与原 UI 融合。
 
 - 不修改、不注入、不重启目标应用，不读取目标应用的进程内存或登录凭据。
