@@ -19,7 +19,7 @@ pub fn frame_fingerprint(
                 .iter()
                 .any(|&(rx, ry, rw, rh)| sx >= rx && sx < rx + rw && sy >= ry && sy < ry + rh);
             if excluded {
-                out.extend_from_slice(&[0, 0, 0]);
+                out.extend_from_slice(&[255, 0, 255]);
             } else {
                 let mut r = 0u32;
                 let mut g = 0u32;
@@ -56,6 +56,11 @@ pub fn fingerprint_change_ratio(a: &[u8], b: &[u8]) -> f32 {
     let mut compared = 0usize;
     for i in 0..cells {
         let o = i * 3;
+        if (a[o] == 255 && a[o + 1] == 0 && a[o + 2] == 255)
+            || (b[o] == 255 && b[o + 1] == 0 && b[o + 2] == 255)
+        {
+            continue;
+        }
         if a[o] == 0 && a[o + 1] == 0 && a[o + 2] == 0 && b[o] == 0 && b[o + 1] == 0 && b[o + 2] == 0 {
             continue;
         }
@@ -74,28 +79,111 @@ pub fn fingerprint_change_ratio(a: &[u8], b: &[u8]) -> f32 {
     }
 }
 
-pub fn fingerprint_changed(a: &[u8], b: &[u8]) -> bool {
+
+fn luma(c: [u8; 3]) -> i32 {
+    (c[0] as i32 * 299 + c[1] as i32 * 587 + c[2] as i32 * 114) / 1000
+}
+
+pub fn structure_fingerprint(
+    img: &Image,
+    origin_x: i32,
+    origin_y: i32,
+    exclude: &[(i32, i32, i32, i32)],
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut y = CELL / 2;
+    while y < img.height {
+        let mut x = CELL / 2;
+        while x < img.width {
+            let sx = origin_x + x;
+            let sy = origin_y + y;
+            let excluded = exclude
+                .iter()
+                .any(|&(rx, ry, rw, rh)| sx >= rx && sx < rx + rw && sy >= ry && sy < ry + rh);
+            if excluded {
+                out.push(u64::MAX);
+            } else {
+                let mut lumas = [0i32; 49];
+                let mut samples = 0usize;
+                for oy in (-9..=9).step_by(3) {
+                    for ox in (-9..=9).step_by(3) {
+                        let px = (x + ox).clamp(0, img.width - 1);
+                        let py = (y + oy).clamp(0, img.height - 1);
+                        lumas[samples] = luma(img.pixel(px, py));
+                        samples += 1;
+                    }
+                }
+                let mut sorted = lumas;
+                sorted[..samples].sort_unstable();
+                let median = sorted[samples / 2];
+                let mut mask = 0u64;
+                for (i, &l) in lumas[..samples].iter().enumerate() {
+                    if (l - median).abs() > 50 {
+                        mask |= 1u64 << i;
+                    }
+                }
+                out.push(mask);
+            }
+            x += CELL;
+        }
+        y += CELL;
+    }
+    out
+}
+
+pub fn structure_change_stats(a: &[u64], b: &[u64]) -> (usize, usize, usize, usize, u32, usize) {
+    if a.len() != b.len() || a.is_empty() {
+        let n = a.len().max(b.len());
+        return (n, n, n, n, 64, n);
+    }
+    let cells = a.len();
+    let mut c4 = 0usize;
+    let mut c6 = 0usize;
+    let mut c8 = 0usize;
+    let mut c10 = 0usize;
+    let mut max_diff = 0u32;
+    for i in 0..cells {
+        if a[i] == u64::MAX || b[i] == u64::MAX {
+            continue;
+        }
+        let diff = (a[i] ^ b[i]).count_ones();
+        if diff > max_diff {
+            max_diff = diff;
+        }
+        if diff >= 4 {
+            c4 += 1;
+        }
+        if diff >= 6 {
+            c6 += 1;
+        }
+        if diff >= 8 {
+            c8 += 1;
+        }
+        if diff >= 10 {
+            c10 += 1;
+        }
+    }
+    (c4, c6, c8, c10, max_diff, cells)
+}
+
+pub fn structure_changed(a: &[u64], b: &[u64]) -> bool {
     if a.len() != b.len() {
         return true;
     }
     if a.is_empty() {
         return false;
     }
-    let cells = a.len() / 3;
+    let cells = a.len();
     let mut changed = 0usize;
     for i in 0..cells {
-        let o = i * 3;
-        if a[o] == 0 && a[o + 1] == 0 && a[o + 2] == 0 && b[o] == 0 && b[o + 1] == 0 && b[o + 2] == 0 {
+        if a[i] == u64::MAX || b[i] == u64::MAX {
             continue;
         }
-        let d = (a[o] as i32 - b[o] as i32).abs()
-            + (a[o + 1] as i32 - b[o + 1] as i32).abs()
-            + (a[o + 2] as i32 - b[o + 2] as i32).abs();
-        if d > 45 {
+        if (a[i] ^ b[i]).count_ones() >= 8 {
             changed += 1;
         }
     }
-    let threshold = (cells / 200).max(6);
+    let threshold = (cells / 500).max(6);
     changed >= threshold
 }
 

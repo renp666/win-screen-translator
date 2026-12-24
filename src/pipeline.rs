@@ -198,6 +198,9 @@ pub fn run(
         }
     }
     let fingerprint = auto::frame_fingerprint(&img, sx, sy, &fp_exclude);
+    let mut struct_exclude = fp_exclude.clone();
+    struct_exclude.extend_from_slice(&cap.popups);
+    let structure_fingerprint = auto::structure_fingerprint(&img, sx, sy, &struct_exclude);
 
     util::log_line(&format!(
         "translated {translated_count} of {} OCR lines, {} patches, total {} ms",
@@ -217,6 +220,7 @@ pub fn run(
         ai_rects,
         special_rects,
         fingerprint,
+        structure_fingerprint,
     })
 }
 

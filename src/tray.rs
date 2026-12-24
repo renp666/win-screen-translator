@@ -18,6 +18,7 @@ pub enum TrayCommand {
     ToggleFollowCapy,
     ToggleButton,
     ToggleAiOutput,
+    ClearCache,
     EditConfig,
     OpenConfigDir,
     Quit,
@@ -112,6 +113,7 @@ pub fn show_menu(
         let ai_flags = if translate_ai_output { MF_STRING | MF_CHECKED } else { MF_STRING };
         let _ = AppendMenuW(menu, ai_flags, 9, w!("翻译 AI 回复内容"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 10, w!("清理缓存"));
         let _ = AppendMenuW(menu, MF_STRING, 8, w!("编辑配置文件"));
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("打开配置目录"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -142,6 +144,7 @@ pub fn show_menu(
             7 => Some(TrayCommand::ToggleButton),
             8 => Some(TrayCommand::EditConfig),
             9 => Some(TrayCommand::ToggleAiOutput),
+            10 => Some(TrayCommand::ClearCache),
             _ => None,
         }
     }

@@ -157,10 +157,18 @@ pub fn capture_window_client(hwnd: HWND) -> Result<WindowCapture> {
     let mut ux2 = cx + cw;
     let mut uy2 = cy + ch;
     for (_, rect) in &popups {
-        ux = ux.min(rect.left - 2);
-        uy = uy.min(rect.top - 2);
-        ux2 = ux2.max(rect.right + 12);
-        uy2 = uy2.max(rect.bottom + 2);
+        if rect.left < cx - 4 {
+            ux = ux.min(rect.left - 2);
+        }
+        if rect.top < cy - 4 {
+            uy = uy.min(rect.top - 2);
+        }
+        if rect.right > cx + cw + 4 {
+            ux2 = ux2.max(rect.right + 12);
+        }
+        if rect.bottom > cy + ch + 4 {
+            uy2 = uy2.max(rect.bottom + 2);
+        }
     }
     let uw = ux2 - ux;
     let uh = uy2 - uy;

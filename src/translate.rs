@@ -247,6 +247,12 @@ impl Translator {
         results
     }
 
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.dirty = true;
+        self.save_if_dirty();
+    }
+
     pub fn save_if_dirty(&mut self) {
         if !self.dirty {
             return;

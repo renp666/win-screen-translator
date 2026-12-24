@@ -12,7 +12,8 @@
 - **Follow target apps**: Capy, Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Arc, Quark, or any custom exe.
 - **Skip input fields**: UI Automation excludes Edit controls from OCR and fingerprinting.
 - **AI output excluded by default**: Capy/ChatGPT/Claude chat output is skipped while sidebars, buttons, and settings pages are translated; can be enabled in the tray menu or config.
-- **Scroll anti-ghosting**: hides stale overlays while scrolling and waits for scrolling to stop before retranslating.
+- **Scroll anti-ghosting**: hides stale overlays while scrolling and waits for scrolling to stop and the screen to settle before retranslating once.
+- **Result cache & clear menu**: in-memory frame cache (up to 24 entries, 300 s TTL, LRU) keyed by target window, client rect, title, and structure fingerprint. Hover tooltips and switching back to the same page reuse the cached overlay without OCR/translation; real content updates, title changes, and new scroll positions still retranslate. The tray/button menu adds **Clear cache** to clear both the frame cache and `cache.json`.
 - **Code/editor/terminal filtering**: GitHub repository file directory (including latest commit header), file tree, code viewer/code blocks, editors, terminals, logs/JSON/diff viewers are excluded from translation.
 - **Web typography matching**: browser text uses regular weight (400), row-median word-height font sizing, and sampled foreground colors.
 - **Single exe**: Rust + Win32 + Windows OCR; no background service.
@@ -32,6 +33,7 @@ Config file: `%LOCALAPPDATA%\win-screen-translator\config.json`
 - `browser_apps`: browser process list for web typography matching
 - `web_match_style`: default `true`
 - `filter_code_regions`: default `true`
+- **Clear cache**: right-click the floating button or tray icon and choose 清理缓存 to clear the frame cache and translation cache.
 
 ## Keywords
 

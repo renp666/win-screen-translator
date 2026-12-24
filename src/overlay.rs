@@ -39,6 +39,8 @@ pub struct OverlayPayload {
     pub special_rects: Vec<(i32, i32, i32, i32)>,
     #[serde(skip)]
     pub fingerprint: Vec<u8>,
+    #[serde(skip)]
+    pub structure_fingerprint: Vec<u64>,
 }
 
 pub fn hwnd_from_raw(raw: isize) -> HWND {
