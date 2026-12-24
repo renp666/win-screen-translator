@@ -143,10 +143,10 @@ pub fn run(
             if target_text.is_empty() || target_text == fixed.trim() {
                 continue;
             }
-            let mut x1 = (line.x - 4).max(0);
-            let mut y1 = (line.y - 2).max(0);
-            let mut x2 = (line.x + line.w + 4).min(w);
-            let mut y2 = (line.y + line.h + 2).min(h);
+            let mut x1 = (line.x - 6).max(0);
+            let mut y1 = (line.y - 6).max(0);
+            let mut x2 = (line.x + line.w + 6).min(w);
+            let mut y2 = (line.y + line.h + 6).min(h);
             let lcx = sx + line.x + line.w / 2;
             let lcy = sy + line.y + line.h / 2;
             let line_popup = cap

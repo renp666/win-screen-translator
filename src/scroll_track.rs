@@ -23,6 +23,7 @@ pub struct ScrollTracker {
     uia_total_y: i32,
     applied_x: i32,
     applied_y: i32,
+    last_moving_rect: Option<Rect>,
 }
 
 impl ScrollTracker {
@@ -38,6 +39,7 @@ impl ScrollTracker {
             uia_total_y: 0,
             applied_x: 0,
             applied_y: 0,
+            last_moving_rect: None,
         }
     }
 
@@ -52,6 +54,7 @@ impl ScrollTracker {
         self.uia_total_y = 0;
         self.applied_x = 0;
         self.applied_y = 0;
+        self.last_moving_rect = None;
     }
 
     pub fn prime(&mut self, target: HWND, window_rect: Rect) {
@@ -100,8 +103,10 @@ impl ScrollTracker {
             }
         }
         let mut uia_rect: Option<Rect> = None;
+        let mut uia_view: Option<f64> = None;
         if let Some(tracker) = &mut self.uia {
             uia_rect = Some(tracker.rect());
+            uia_view = tracker.view_fraction();
             if let Some(delta) = tracker.poll() {
                 self.uia_total_x += delta.0;
                 self.uia_total_y += delta.1;
@@ -118,7 +123,7 @@ impl ScrollTracker {
         });
         let rem_x = self.uia_total_x - self.applied_x;
         let rem_y = self.uia_total_y - self.applied_y;
-        if let Some((dx, dy, moving_rect)) = self.track_image(target, scroll_rect) {
+        if let Some((dx, dy, moving_rect)) = self.track_image(target, scroll_rect, uia_view) {
             if dx != 0 || dy != 0 {
                 self.applied_x += dx;
                 self.applied_y += dy;
@@ -163,6 +168,7 @@ impl ScrollTracker {
         &mut self,
         target: HWND,
         scroll_rect: Option<Rect>,
+        view_fraction: Option<f64>,
     ) -> Option<(i32, i32, Option<Rect>)> {
         let cap = capture::capture_window_client(target).ok()?;
         if !cap.printwindow || cap.image.width < 64 || cap.image.height < 64 {
@@ -184,8 +190,15 @@ impl ScrollTracker {
                 return Some((0, 0, None));
             }
         };
-        let region = choose_region(&cur, origin, scroll_rect);
-        let delta = estimate_shift(&prev, &cur, &region);
+        let sb_delta = estimate_scrollbar_shift(&prev, &cur, origin, scroll_rect, view_fraction);
+        let region_rect = self.last_moving_rect.or(scroll_rect);
+        let region = choose_region(&cur, origin, region_rect);
+        let refined = estimate_shift(&prev, &cur, &region, sb_delta);
+        let delta = match (refined, sb_delta) {
+            (Some(d), _) => Some(d),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        };
         let moving_rect = delta.and_then(|(dx, dy)| {
             if dx == 0 && dy == 0 {
                 None
@@ -193,6 +206,9 @@ impl ScrollTracker {
                 moving_bounds(&prev, &cur, origin, scroll_rect, dx, dy)
             }
         });
+        if moving_rect.is_some() {
+            self.last_moving_rect = moving_rect;
+        }
         self.last_image = Some(cur);
         self.last_origin = origin;
         delta.map(|(dx, dy)| (dx, dy, moving_rect))
@@ -377,7 +393,91 @@ fn coarse_horizontal_score(prev: &[u8], cur: &[u8], w: i32, h: i32, max_shift: i
     }
 }
 
-fn estimate_shift(prev: &Image, cur: &Image, region: &Region) -> Option<(i32, i32)> {
+fn refine_vertical(prev: &[u8], cur: &[u8], w: i32, h: i32, hint: i32, radius: i32) -> (i32, f64) {
+    let mut best_dy = hint;
+    let mut best_score = f64::MAX;
+    let limit = (h - 64) / 2;
+    let lo = (hint - radius).max(-limit);
+    let hi = (hint + radius).min(limit);
+    let mut dy = lo;
+    while dy <= hi {
+        let y_start = dy.max(0);
+        let y_end = h + dy.min(0);
+        if y_end - y_start >= 32 {
+            let mut sad = 0i64;
+            let mut count = 0i64;
+            let mut y = y_start;
+            while y < y_end {
+                let cur_row = (y * w) as usize;
+                let prev_row = ((y - dy) * w) as usize;
+                let mut x = 0;
+                while x < w {
+                    let a = prev[prev_row + x as usize] as i32;
+                    let b = cur[cur_row + x as usize] as i32;
+                    sad += (a - b).abs() as i64;
+                    count += 1;
+                    x += 4;
+                }
+                y += 4;
+            }
+            if count > 0 {
+                let score = sad as f64 / count as f64;
+                if score < best_score {
+                    best_score = score;
+                    best_dy = dy;
+                }
+            }
+        }
+        dy += 1;
+    }
+    (best_dy, best_score)
+}
+
+fn refine_horizontal(prev: &[u8], cur: &[u8], w: i32, h: i32, hint: i32, radius: i32) -> (i32, f64) {
+    let mut best_dx = hint;
+    let mut best_score = f64::MAX;
+    let limit = (w - 64) / 2;
+    let lo = (hint - radius).max(-limit);
+    let hi = (hint + radius).min(limit);
+    let mut dx = lo;
+    while dx <= hi {
+        let x_start = dx.max(0);
+        let x_end = w + dx.min(0);
+        if x_end - x_start >= 32 {
+            let mut sad = 0i64;
+            let mut count = 0i64;
+            let mut y = 0;
+            while y < h {
+                let row = (y * w) as usize;
+                let mut x = x_start;
+                while x < x_end {
+                    let a = prev[row + (x - dx) as usize] as i32;
+                    let b = cur[row + x as usize] as i32;
+                    sad += (a - b).abs() as i64;
+                    count += 1;
+                    x += 4;
+                }
+                y += 4;
+            }
+            if count > 0 {
+                let score = sad as f64 / count as f64;
+                if score < best_score {
+                    best_score = score;
+                    best_dx = dx;
+                }
+            }
+        }
+        dx += 1;
+    }
+    (best_dx, best_score)
+}
+
+fn estimate_shift(
+    prev: &Image,
+    cur: &Image,
+    region: &Region,
+    hint: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
     if region.w < 64 || region.h < 64 {
         return None;
     }
@@ -385,6 +485,31 @@ fn estimate_shift(prev: &Image, cur: &Image, region: &Region) -> Option<(i32, i3
     let cur_g = build_gray(cur, region);
     let w = region.w;
     let h = region.h;
+    if let Some((hx, hy)) = hint {
+        if hy != 0 {
+            let (dy, score) = refine_vertical(&prev_g, &cur_g, w, h, hy, 24);
+            if score <= 20.0 {
+                return Some((0, dy));
+            }
+        } else if hx != 0 {
+            let (dx, score) = refine_horizontal(&prev_g, &cur_g, w, h, hx, 24);
+            if score <= 20.0 {
+                return Some((dx, 0));
+            }
+        } else {
+            let (dy, vscore) = refine_vertical(&prev_g, &cur_g, w, h, 0, 24);
+            let (dx, hscore) = refine_horizontal(&prev_g, &cur_g, w, h, 0, 24);
+            if vscore <= 20.0 && dy != 0 {
+                return Some((0, dy));
+            }
+            if hscore <= 20.0 && dx != 0 {
+                return Some((dx, 0));
+            }
+            if vscore <= 20.0 || hscore <= 20.0 {
+                return Some((0, 0));
+            }
+        }
+    }
     let factor = 8;
     let (prev_c, cw, ch) = downsample_gray(&prev_g, w, h, factor);
     let (cur_c, _, _) = downsample_gray(&cur_g, w, h, factor);
@@ -418,7 +543,7 @@ fn estimate_shift(prev: &Image, cur: &Image, region: &Region) -> Option<(i32, i3
         best_dy = refined_dy;
         best_score = refined_best;
     }
-    if best_score <= 25.0 && best_dy != 0 {
+    if best_score <= 20.0 && best_dy != 0 && best_dy.abs() <= 300 {
         return Some((0, best_dy));
     }
     let max_dx = 400.min((w - 64) / 2).max(0);
@@ -451,10 +576,10 @@ fn estimate_shift(prev: &Image, cur: &Image, region: &Region) -> Option<(i32, i3
         best_dx = refined_dx;
         best_dx_score = refined_best;
     }
-    if best_dx_score <= 25.0 && best_dx != 0 {
+    if best_dx_score <= 20.0 && best_dx != 0 && best_dx.abs() <= 300 {
         return Some((best_dx, 0));
     }
-    if best_score <= 25.0 || best_dx_score <= 25.0 {
+    if best_score <= 20.0 || best_dx_score <= 20.0 {
         return Some((0, 0));
     }
     None
@@ -466,6 +591,147 @@ fn gray_at(img: &Image, x: i32, y: i32) -> i32 {
     let g = img.bgra[i + 1] as i32;
     let r = img.bgra[i + 2] as i32;
     (r * 299 + g * 587 + b * 114) / 1000
+}
+
+fn local_rect(
+    img: &Image,
+    origin: (i32, i32),
+    scroll_rect: Option<Rect>,
+) -> Option<(i32, i32, i32, i32)> {
+    let (x, y, w, h) = if let Some(sr) = scroll_rect {
+        (sr.0 - origin.0, sr.1 - origin.1, sr.2, sr.3)
+    } else {
+        (0, 0, img.width, img.height)
+    };
+    let x1 = x.max(0);
+    let y1 = y.max(0);
+    let x2 = (x + w).min(img.width);
+    let y2 = (y + h).min(img.height);
+    if x2 - x1 < 32 || y2 - y1 < 64 {
+        return None;
+    }
+    Some((x1, y1, x2 - x1, y2 - y1))
+}
+
+fn scrollbar_gray(img: &Image, rx: i32, ry: i32, rw: i32, rh: i32) -> Option<Vec<u8>> {
+    let sw = 8.min(rw);
+    let x0 = rx + rw - sw;
+    if x0 < 0 || ry < 0 || ry + rh > img.height || x0 + sw > img.width {
+        return None;
+    }
+    let mut out = Vec::with_capacity(rh as usize);
+    for y in ry..ry + rh {
+        let mut sum = 0u32;
+        for x in x0..x0 + sw {
+            sum += gray_at(img, x, y) as u32;
+        }
+        out.push((sum / sw as u32) as u8);
+    }
+    Some(out)
+}
+
+fn detect_thumb(gray: &[u8], view_fraction: Option<f64>) -> Option<(i32, i32, f64)> {
+    let rh = gray.len() as i32;
+    if rh < 64 {
+        return None;
+    }
+    let start = 40.min(rh / 4);
+    let end = rh - 10;
+    if end <= start + 20 {
+        return None;
+    }
+    let mut vals: Vec<u8> = gray[start as usize..end as usize].to_vec();
+    vals.sort_unstable();
+    let med = vals[vals.len() / 2] as i32;
+    let mut segments: Vec<(i32, i32)> = Vec::new();
+    let mut seg_start = -1;
+    let mut gap = 0;
+    for y in start..end {
+        let diff = (gray[y as usize] as i32 - med).abs();
+        if diff > 12 {
+            if seg_start < 0 {
+                seg_start = y;
+            }
+            gap = 0;
+        } else if seg_start >= 0 {
+            gap += 1;
+            if gap > 4 {
+                segments.push((seg_start, y - gap + 1));
+                seg_start = -1;
+                gap = 0;
+            }
+        }
+    }
+    if seg_start >= 0 {
+        segments.push((seg_start, end - gap));
+    }
+    let expected = view_fraction.map(|v| (rh as f64 * v) as i32);
+    let (top, bottom) = segments
+        .into_iter()
+        .filter(|(t, b)| b - t >= 16)
+        .min_by_key(|(t, b)| {
+            if let Some(e) = expected {
+                ((b - t) - e).abs()
+            } else {
+                -(b - t)
+            }
+        })?;
+    let thumb_h = bottom - top;
+    let v = if let Some(v) = view_fraction {
+        v
+    } else {
+        let mut thumb_sum = 0i64;
+        for y in top..bottom {
+            thumb_sum += gray[y as usize] as i64;
+        }
+        let thumb_color = thumb_sum as f64 / thumb_h as f64;
+        let mut track_top = start;
+        let mut run = 0;
+        for y in start..end {
+            let g = gray[y as usize] as i32;
+            let is_track = (g - med).abs() <= 12 || (g as f64 - thumb_color).abs() <= 12.0;
+            if is_track {
+                run += 1;
+                if run >= 20 {
+                    track_top = y - 19;
+                    break;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        let track_h = (rh - track_top).max(1) as f64;
+        (thumb_h as f64 / track_h).clamp(0.05, 0.95)
+    };
+    Some((top, bottom, v))
+}
+
+fn estimate_scrollbar_shift(
+    prev: &Image,
+    cur: &Image,
+    origin: (i32, i32),
+    scroll_rect: Option<Rect>,
+    view_fraction: Option<f64>,
+) -> Option<(i32, i32)> {
+    let (rx, ry, rw, rh) = local_rect(cur, origin, scroll_rect)?;
+    let prev_g = scrollbar_gray(prev, rx, ry, rw, rh)?;
+    let cur_g = scrollbar_gray(cur, rx, ry, rw, rh)?;
+    let (pt, pb, pv) = detect_thumb(&prev_g, view_fraction)?;
+    let (ct, cb, cv) = detect_thumb(&cur_g, view_fraction)?;
+    let prev_h = pb - pt;
+    let cur_h = cb - ct;
+    if (prev_h - cur_h).abs() > (prev_h.max(cur_h) / 5).max(4) {
+        return None;
+    }
+    let prev_center = (pt + pb) as f64 / 2.0;
+    let cur_center = (ct + cb) as f64 / 2.0;
+    let thumb_dy = cur_center - prev_center;
+    if thumb_dy.abs() < 0.5 {
+        return Some((0, 0));
+    }
+    let v = ((pv + cv) / 2.0).clamp(0.05, 0.95);
+    let dy = -(thumb_dy / v).round() as i32;
+    Some((0, dy))
 }
 
 fn moving_bounds(

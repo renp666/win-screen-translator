@@ -60,6 +60,13 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.14 升级亮点
+
+1. **滚动条位置跟踪**：优先通过滚动条滑块位置计算滚动位移（按滑块移动量 / 视口比例换算），再用前后帧图像相关性在滑块位移附近做像素级校正；解决网页滚动时译文不动、跳动或大幅错位的问题。
+2. **固定区域不参与校正**：用移动区域（排除固定标题栏/侧栏）作为图像相关性区域，减少固定元素对滚动位移估算的干扰。
+3. **译文背景留边**：译文补丁背景上下左右各增加 6px 留边，减少滚动时原文边缘露出造成的重影。
+4. **版本号**：按递增规则从 0.2.13 升到 0.2.14，未跳到 2.0。
+
 ## 0.2.13 升级亮点
 
 1. **滚动时译文跟随页面移动**：鼠标滚轮滚动网页/应用页面时，已翻译的中文浮层按实际滚动位移同步平移，不再停留在原处造成页面错乱；滚轮停止后继续按原有防抖/缓存流程重翻对齐。
@@ -163,7 +170,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.13) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.14) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。

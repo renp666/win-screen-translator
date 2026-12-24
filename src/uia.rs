@@ -917,6 +917,14 @@ impl ScrollTracker {
         self.rect
     }
 
+    pub fn view_fraction(&self) -> Option<f64> {
+        if self.v_scrollable && self.v_view > 0.0 {
+            Some((self.v_view / 100.0).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+
     pub fn poll(&mut self) -> Option<(i32, i32)> {
         unsafe {
             let mut cursor = POINT::default();
