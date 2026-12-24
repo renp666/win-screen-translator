@@ -1,0 +1,934 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod auto;
+mod autostart;
+mod button;
+mod capy;
+mod capture;
+mod config;
+mod dict;
+mod ocr;
+mod ocrfix;
+mod overlay;
+mod pipeline;
+mod translate;
+mod tray;
+mod uia;
+mod util;
+mod watchdog;
+
+use anyhow::{anyhow, Result};
+use button::{FloatingButton, UiState};
+use overlay::{hwnd_from_raw, Overlay, OverlayPayload};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use translate::Translator;
+use tray::WM_APP_TRAY;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const HOTKEY_QUIT_ID: i32 = 100;
+const TIMER_CHECK: usize = 1;
+const WM_APP_READY: u32 = WM_APP + 1;
+const ALREADY_RUNNING: &str = "already-running";
+
+struct WorkerOutcome {
+    target: isize,
+    auto_requested: bool,
+    result: std::result::Result<OverlayPayload, String>,
+}
+
+struct App {
+    overlay: Overlay,
+    button: FloatingButton,
+    translator: Arc<Mutex<Translator>>,
+    shared: Arc<Mutex<Option<WorkerOutcome>>>,
+    busy: Arc<AtomicBool>,
+    toggle_hotkey_count: i32,
+    tray: Option<tray::Tray>,
+    last_target: Option<isize>,
+    auto_mode: bool,
+    auto_target: Option<isize>,
+    auto_title: Option<String>,
+    auto_fingerprint: Option<Vec<u8>>,
+    auto_dirty: bool,
+    auto_last_change: Option<Instant>,
+    auto_last_poll: Option<Instant>,
+    auto_last_translate: Option<Instant>,
+    overlay_target_rect: Option<(i32, i32, i32, i32)>,
+    edit_rects: Vec<(i32, i32, i32, i32)>,
+    font_extra_px: i32,
+    follow_capy: bool,
+    capy_running: bool,
+    last_capy_check: Option<Instant>,
+    tray_tip_base: String,
+}
+
+fn main() {
+    if std::env::args().any(|a| a == "--watch") {
+        if let Err(e) = watchdog::run() {
+            util::log_line(&format!("watchdog fatal: {e:#}"));
+        }
+        return;
+    }
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    util::log_line(&format!(
+        "capy-zh-overlay {} starting (dict entries: {})",
+        env!("CARGO_PKG_VERSION"),
+        dict::entry_count()
+    ));
+    if let Err(e) = run() {
+        let msg = format!("{e:#}");
+        if msg == ALREADY_RUNNING {
+            util::log_line("already running; showing usage notice");
+            if !cfg!(debug_assertions) {
+                let cfg = config::load_config();
+                let hotkey = config::toggle_specs(&cfg)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "Alt+Shift+T".to_string());
+                let quit = cfg.quit_hotkey.trim().to_string();
+                let quit_note = if quit.is_empty() { "（未设置）".to_string() } else { quit };
+                show_message(
+                    &format!(
+                        "Capy 中文浮层已在后台运行。\n\n• 点击屏幕上的常驻浮窗按钮「自动翻译 关/开」可开启或关闭自动翻译\n• 按 {hotkey} 手动翻译/隐藏（自动翻译开启时会先关闭自动翻译）\n• 左键单击托盘图标同热键；右键托盘图标可打开配置或退出\n• 按 {quit_note} 退出\n\n快捷键可在 {} 中修改。",
+                        config::config_path().display()
+                    ),
+                    MB_ICONINFORMATION,
+                );
+            }
+        } else {
+            util::log_line(&format!("fatal: {msg}"));
+            if !cfg!(debug_assertions) {
+                show_message(
+                    &format!("启动失败：{msg}\n\n详情见 %LOCALAPPDATA%\\capy-zh-overlay\\overlay.log"),
+                    MB_ICONERROR,
+                );
+            }
+        }
+    }
+}
+
+fn show_message(text: &str, icon: MESSAGEBOX_STYLE) {
+    let text_w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title_w: Vec<u16> = "Capy 中文浮层".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(None, PCWSTR(text_w.as_ptr()), PCWSTR(title_w.as_ptr()), MB_OK | icon);
+    }
+}
+
+fn show_first_run_hint(primary_hotkey: &str, quit_hotkey: Option<&str>) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let marker = util::app_data_dir().join("hint_shown");
+    if marker.exists() {
+        return;
+    }
+    let _ = std::fs::write(&marker, b"1");
+    let quit_line = quit_hotkey.map(|k| format!("• 按 {k} 退出\n")).unwrap_or_default();
+    show_message(
+        &format!(
+            "Capy 中文浮层已启动并在后台运行（没有主窗口，托盘区有图标）。\n\n• 屏幕右下角有常驻浮窗按钮「自动翻译 关/开」，点击开启后，切换窗口或页面变化会自动翻译，无需再按快捷键；再点一次关闭\n• 浮窗按钮可拖动位置；右键按钮或托盘图标可打开菜单\n• 按 {primary_hotkey} 可手动翻译/隐藏（自动翻译开启时会先关闭自动翻译）\n{quit_line}\n快捷键可在 {} 中修改。",
+            config::config_path().display()
+        ),
+        MB_ICONINFORMATION,
+    );
+}
+
+fn run() -> Result<()> {
+    unsafe {
+        let _mutex = CreateMutexW(None, false, w!("Local\\CapyZhOverlayMutex"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Err(anyhow!(ALREADY_RUNNING));
+        }
+    }
+
+    let cfg = config::load_config();
+    let font_extra_px = cfg.font_extra_px.clamp(-4, 20);
+    let button_font_px = cfg.button_font_px.clamp(12, 28);
+    let follow_capy = cfg.follow_capy;
+    util::log_line(&format!(
+        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}",
+        cfg.hotkey, cfg.quit_hotkey, font_extra_px, button_font_px, follow_capy
+    ));
+    if follow_capy {
+        match autostart::enable() {
+            Ok(()) => util::log_line("auto-start registry entry enabled"),
+            Err(e) => util::log_line(&format!("failed to enable auto-start registry entry: {e:#}")),
+        }
+        watchdog::spawn();
+    } else {
+        match autostart::disable() {
+            Ok(()) => util::log_line("auto-start registry entry disabled"),
+            Err(e) => util::log_line(&format!("failed to disable auto-start registry entry: {e:#}")),
+        }
+    }
+    let capy_running = !follow_capy || capy::is_running();
+
+    let translator = {
+        let tr = Translator::load(&cfg);
+        util::log_line(&format!(
+            "machine translation fallback enabled: {}, sentence translation: {}",
+            tr.mt_enabled(),
+            tr.translate_sentences()
+        ));
+        Arc::new(Mutex::new(tr))
+    };
+
+    let overlay = Overlay::create()?;
+    let overlay_hwnd = overlay.hwnd();
+
+    let ui_state = button::load_state();
+    let mut button = FloatingButton::create(
+        ui_state.button_x,
+        ui_state.button_y,
+        ui_state.auto_mode,
+        button_font_px,
+    )?;
+    if !capy_running {
+        button.set_visible(false);
+    }
+
+    let mut toggle_hotkey_count = 0i32;
+    let mut toggle_display: Vec<String> = Vec::new();
+    for spec in config::toggle_specs(&cfg) {
+        match config::parse_hotkey(&spec) {
+            Ok((mods, vk)) => {
+                let id = toggle_hotkey_count + 1;
+                match unsafe { RegisterHotKey(None, id, mods, vk) } {
+                    Ok(()) => {
+                        toggle_hotkey_count += 1;
+                        toggle_display.push(spec.clone());
+                        util::log_line(&format!("registered toggle hotkey: {spec}"));
+                    }
+                    Err(e) => util::log_line(&format!("failed to register toggle hotkey '{spec}': {e}")),
+                }
+            }
+            Err(e) => util::log_line(&format!("invalid toggle hotkey '{spec}': {e:#}")),
+        }
+    }
+    if toggle_hotkey_count == 0 {
+        return Err(anyhow!(
+            "无法注册翻译热键（当前配置：{}）。请编辑 {} 后重新启动。",
+            cfg.hotkey,
+            config::config_path().display()
+        ));
+    }
+
+    let quit_spec = cfg.quit_hotkey.trim().to_string();
+    let mut quit_display: Option<String> = None;
+    if !quit_spec.is_empty() {
+        match config::parse_hotkey(&quit_spec) {
+            Ok((mods, vk)) => match unsafe { RegisterHotKey(None, HOTKEY_QUIT_ID, mods, vk) } {
+                Ok(()) => {
+                    util::log_line(&format!("registered quit hotkey: {quit_spec}"));
+                    quit_display = Some(quit_spec);
+                }
+                Err(e) => util::log_line(&format!("failed to register quit hotkey '{quit_spec}': {e}")),
+            },
+            Err(e) => util::log_line(&format!("invalid quit hotkey '{quit_spec}': {e:#}")),
+        }
+    }
+
+    unsafe {
+        SetTimer(Some(overlay_hwnd), TIMER_CHECK, 200, None);
+    }
+
+    let primary = toggle_display
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "Alt+Shift+T".to_string());
+    let tip = match &quit_display {
+        Some(q) => format!("Capy 中文浮层｜{primary} 翻译/隐藏｜{q} 退出｜右键菜单"),
+        None => format!("Capy 中文浮层｜{primary} 翻译/隐藏｜右键菜单"),
+    };
+    let tray_tip = if follow_capy && !capy_running {
+        "Capy 中文浮层｜等待 Capy 启动｜右键菜单".to_string()
+    } else {
+        tip.clone()
+    };
+    let tray_icon = tray::Tray::add(overlay_hwnd, &tray_tip);
+    if tray_icon.is_none() {
+        util::log_line("warning: failed to add tray icon");
+    } else {
+        util::log_line("tray icon added");
+    }
+
+    util::log_line(&format!(
+        "ready: toggle hotkeys [{}], quit hotkey [{}], auto_mode={}",
+        toggle_display.join(", "),
+        quit_display.clone().unwrap_or_else(|| "disabled".to_string()),
+        ui_state.auto_mode
+    ));
+    show_first_run_hint(&primary, quit_display.as_deref());
+
+    let mut app = App {
+        overlay,
+        button,
+        translator,
+        shared: Arc::new(Mutex::new(None)),
+        busy: Arc::new(AtomicBool::new(false)),
+        toggle_hotkey_count,
+        tray: tray_icon,
+        last_target: None,
+        auto_mode: ui_state.auto_mode,
+        auto_target: None,
+        auto_title: None,
+        auto_fingerprint: None,
+        auto_dirty: false,
+        auto_last_change: None,
+        auto_last_poll: None,
+        auto_last_translate: None,
+        overlay_target_rect: None,
+        edit_rects: Vec::new(),
+        font_extra_px,
+        follow_capy,
+        capy_running,
+        last_capy_check: None,
+        tray_tip_base: tip,
+    };
+    if app.auto_mode {
+        util::log_line("auto mode restored from state.json");
+        app.auto_dirty = true;
+        app.auto_last_change = Some(Instant::now());
+        if app.capy_running {
+            auto_tick(&mut app);
+        }
+    }
+
+    let mut msg = MSG::default();
+    loop {
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 == 0 || ret.0 == -1 {
+            break;
+        }
+        if msg.hwnd == app.button.hwnd() {
+            handle_button_message(&mut app, &msg);
+            continue;
+        }
+        match msg.message {
+            WM_HOTKEY => {
+                let id = msg.wParam.0 as i32;
+                if id >= 1 && id <= app.toggle_hotkey_count {
+                    start_translation(&mut app);
+                } else if id == HOTKEY_QUIT_ID {
+                    util::log_line("quit hotkey pressed");
+                    break;
+                }
+            }
+            WM_APP_READY => handle_ready(&mut app),
+            WM_APP_TRAY => handle_tray(&mut app, msg.lParam.0 as u32),
+            WM_TIMER => {
+                if msg.wParam.0 == TIMER_CHECK {
+                    update_last_target(&mut app);
+                    check_capy_state(&mut app);
+                    check_overlay_target(&mut app);
+                    auto_tick(&mut app);
+                } else {
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            _ => unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            },
+        }
+    }
+
+    app.overlay.hide();
+    if let Some(mut t) = app.tray.take() {
+        t.remove();
+    }
+    unsafe {
+        let _ = DestroyWindow(app.button.hwnd());
+        let _ = DestroyWindow(app.overlay.hwnd());
+    }
+    util::log_line("exited");
+    Ok(())
+}
+
+fn is_shell_window(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    let class = String::from_utf16_lossy(&buf[..len as usize]);
+    matches!(
+        class.as_str(),
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Windows.UI.Core.CoreWindow"
+            | "ApplicationManager_DesktopShellWindow"
+            | "MultitaskingViewFrame"
+            | "EnterDesktopTopLevelWindow"
+            | "XamlExplorerHostIslandWindow"
+    )
+}
+
+fn is_valid_target(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == std::process::id() || is_shell_window(hwnd) {
+        return false;
+    }
+    unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() }
+}
+
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
+}
+
+fn update_last_target(app: &mut App) {
+    let fg = unsafe { GetForegroundWindow() };
+    if is_valid_target(fg) {
+        app.last_target = Some(fg.0 as isize);
+    } else if let Some(raw) = app.last_target {
+        if !is_valid_target(hwnd_from_raw(raw)) {
+            app.last_target = None;
+        }
+    }
+}
+
+fn save_ui_state(app: &App) {
+    let (x, y) = app.button.position();
+    button::save_state(&UiState {
+        button_x: Some(x),
+        button_y: Some(y),
+        auto_mode: app.auto_mode,
+    });
+}
+
+fn start_translation(app: &mut App) {
+    if app.auto_mode {
+        set_auto_mode(app, false);
+        return;
+    }
+    if app.overlay.visible() {
+        app.overlay.hide();
+        util::log_line("overlay hidden");
+        return;
+    }
+    manual_translate(app);
+}
+
+fn manual_translate(app: &mut App) {
+    if app.follow_capy && !app.capy_running {
+        util::log_line("Capy is not running; waiting");
+        return;
+    }
+    if app.busy.load(Ordering::SeqCst) {
+        util::log_line("translation already running; ignored");
+        return;
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    let target = if is_valid_target(fg) {
+        Some(fg)
+    } else {
+        app.last_target.map(hwnd_from_raw).filter(|h| is_valid_target(*h))
+    };
+    let Some(target) = target else {
+        util::log_line("no valid foreground window to translate");
+        return;
+    };
+    begin_translation(app, target, false);
+}
+
+fn begin_translation(app: &mut App, target: HWND, auto_requested: bool) {
+    if app.busy.swap(true, Ordering::SeqCst) {
+        if auto_requested {
+            app.auto_dirty = true;
+        }
+        util::log_line("translation already running; ignored");
+        return;
+    }
+    let target_raw = target.0 as isize;
+    app.last_target = Some(target_raw);
+    let same_target = app.overlay.visible() && app.overlay.target() == Some(target_raw);
+    if !same_target {
+        app.overlay.hide();
+    }
+    let translator = app.translator.clone();
+    let shared = app.shared.clone();
+    let busy = app.busy.clone();
+    let overlay_raw = app.overlay.hwnd().0 as isize;
+    let font_extra_px = app.font_extra_px;
+    let button_rects: Vec<(i32, i32, i32, i32)> = if app.button.is_visible() {
+        vec![app.button.rect()]
+    } else {
+        Vec::new()
+    };
+    let exclude: Vec<(i32, i32, i32, i32)> = button_rects.clone();
+    let mask_rects: Vec<(i32, i32, i32, i32)> = button_rects;
+    let fallback_mask_rects: Vec<(i32, i32, i32, i32)> = if same_target {
+        app.overlay.patch_rects().to_vec()
+    } else {
+        Vec::new()
+    };
+    util::log_line(if auto_requested {
+        "auto translation requested"
+    } else {
+        "translation requested"
+    });
+    std::thread::spawn(move || {
+        let debug = util::debug_dir();
+        let outcome = match pipeline::run(
+            target_raw,
+            &translator,
+            debug.as_deref(),
+            &exclude,
+            &mask_rects,
+            &fallback_mask_rects,
+            font_extra_px,
+        ) {
+            Ok(payload) => WorkerOutcome {
+                target: target_raw,
+                auto_requested,
+                result: Ok(payload),
+            },
+            Err(e) => WorkerOutcome {
+                target: target_raw,
+                auto_requested,
+                result: Err(format!("{e:#}")),
+            },
+        };
+        *shared.lock().unwrap() = Some(outcome);
+        busy.store(false, Ordering::SeqCst);
+        unsafe {
+            let _ = PostMessageW(Some(hwnd_from_raw(overlay_raw)), WM_APP_READY, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+fn toggle_auto_mode(app: &mut App) {
+    let on = !app.auto_mode;
+    set_auto_mode(app, on);
+}
+
+fn set_auto_mode(app: &mut App, on: bool) {
+    if app.auto_mode == on {
+        return;
+    }
+    app.auto_mode = on;
+    if let Err(e) = app.button.set_on(on) {
+        util::log_line(&format!("failed to update floating button: {e:#}"));
+    }
+    save_ui_state(app);
+    if on {
+        app.auto_target = None;
+        app.auto_title = None;
+        app.auto_fingerprint = None;
+        app.auto_dirty = true;
+        app.auto_last_change = Some(Instant::now());
+        app.auto_last_poll = None;
+        app.auto_last_translate = None;
+        util::log_line("auto mode enabled");
+        auto_tick(app);
+    } else {
+        app.auto_target = None;
+        app.auto_title = None;
+        app.auto_fingerprint = None;
+        app.auto_dirty = false;
+        app.overlay.hide();
+        util::log_line("auto mode disabled");
+    }
+}
+
+fn update_tray_tip(app: &App) {
+    let tip = if app.follow_capy && !app.capy_running {
+        "Capy 中文浮层｜等待 Capy 启动｜右键菜单".to_string()
+    } else {
+        app.tray_tip_base.clone()
+    };
+    if let Some(tray) = &app.tray {
+        tray.set_tooltip(&tip);
+    }
+}
+
+fn check_capy_state(app: &mut App) {
+    if !app.follow_capy {
+        return;
+    }
+    let now = Instant::now();
+    if let Some(t) = app.last_capy_check {
+        if now.duration_since(t).as_millis() < 1000 {
+            return;
+        }
+    }
+    app.last_capy_check = Some(now);
+    let running = capy::is_running();
+    if running == app.capy_running {
+        return;
+    }
+    app.capy_running = running;
+    if running {
+        util::log_line("Capy started; activating overlay");
+        app.button.set_visible(true);
+        app.button.raise();
+        app.auto_target = None;
+        app.auto_title = None;
+        app.auto_fingerprint = None;
+        app.auto_dirty = true;
+        app.auto_last_change = Some(now);
+        app.auto_last_poll = None;
+        app.auto_last_translate = None;
+        update_tray_tip(app);
+        if app.auto_mode {
+            auto_tick(app);
+        }
+    } else {
+        util::log_line("Capy exited; hiding overlay and waiting");
+        app.overlay.hide();
+        app.button.set_visible(false);
+        app.auto_target = None;
+        app.auto_title = None;
+        app.auto_fingerprint = None;
+        app.auto_dirty = false;
+        update_tray_tip(app);
+    }
+}
+
+fn set_follow_capy(app: &mut App, on: bool) {
+    if app.follow_capy == on {
+        return;
+    }
+    app.follow_capy = on;
+    config::set_follow_capy(on);
+    if on {
+        match autostart::enable() {
+            Ok(()) => util::log_line("follow Capy enabled; auto-start registry entry enabled"),
+            Err(e) => util::log_line(&format!("failed to enable auto-start registry entry: {e:#}")),
+        }
+        watchdog::spawn();
+    } else {
+        match autostart::disable() {
+            Ok(()) => util::log_line("follow Capy disabled; auto-start registry entry removed"),
+            Err(e) => util::log_line(&format!("failed to disable auto-start registry entry: {e:#}")),
+        }
+    }
+    let now = Instant::now();
+    app.last_capy_check = None;
+    let running = !on || capy::is_running();
+    app.capy_running = running;
+    app.button.set_visible(running);
+    if running {
+        app.button.raise();
+    }
+    app.overlay.hide();
+    app.auto_target = None;
+    app.auto_title = None;
+    app.auto_fingerprint = None;
+    app.auto_dirty = true;
+    app.auto_last_change = Some(now);
+    app.auto_last_poll = None;
+    app.auto_last_translate = None;
+    update_tray_tip(app);
+    util::log_line(if on { "follow Capy enabled" } else { "follow Capy disabled" });
+    if running && app.auto_mode {
+        auto_tick(app);
+    }
+}
+
+fn auto_tick(app: &mut App) {
+    if !app.auto_mode || app.button.is_dragging() || (app.follow_capy && !app.capy_running) {
+        return;
+    }
+    let now = Instant::now();
+    let fg = unsafe { GetForegroundWindow() };
+    if !is_valid_target(fg) {
+        if app.overlay.visible() {
+            app.overlay.hide();
+        }
+        app.auto_target = None;
+        app.auto_title = None;
+        app.auto_fingerprint = None;
+        app.auto_dirty = false;
+        return;
+    }
+    let target = fg;
+    let target_raw = target.0 as isize;
+    if app.auto_target != Some(target_raw) {
+        app.auto_target = Some(target_raw);
+        app.auto_title = Some(window_title(target));
+        app.last_target = Some(target_raw);
+        app.edit_rects.clear();
+        app.overlay.hide();
+        app.auto_fingerprint = None;
+        app.auto_dirty = true;
+        app.auto_last_change = Some(now);
+        app.auto_last_poll = None;
+        util::log_line("auto: target window changed");
+    } else {
+        let title = window_title(target);
+        match &app.auto_title {
+            Some(prev) if prev != &title => {
+                app.auto_title = Some(title);
+                app.auto_dirty = true;
+                app.auto_last_change = Some(now);
+                util::log_line("auto: window title changed");
+            }
+            None => app.auto_title = Some(title),
+            _ => {}
+        }
+    }
+
+    let busy = app.busy.load(Ordering::SeqCst);
+    if !busy {
+        let due = app
+            .auto_last_poll
+            .map(|t| now.duration_since(t).as_millis() >= 350)
+            .unwrap_or(true);
+        if due {
+            app.auto_last_poll = Some(now);
+            if let Ok(cap) = capture::capture_window_client(target) {
+                if cap.image.width >= 16 && cap.image.height >= 16 {
+                    let mut img = cap.image;
+                    let mut exclusions: Vec<(i32, i32, i32, i32)> = if app.button.is_visible() {
+                        vec![app.button.rect()]
+                    } else {
+                        Vec::new()
+                    };
+                    exclusions.extend_from_slice(&app.edit_rects);
+                    if !cap.printwindow {
+                        exclusions.extend_from_slice(app.overlay.patch_rects());
+                    }
+                    auto::mask_rects(&mut img, cap.x, cap.y, &exclusions);
+                    let fp = auto::frame_fingerprint(&img, cap.x, cap.y, &exclusions);
+                    if let Some(prev) = &app.auto_fingerprint {
+                        if auto::fingerprint_changed(prev, &fp) {
+                            app.auto_last_change = Some(now);
+                            app.auto_dirty = true;
+                            util::log_line("auto: page changed");
+                        }
+                    }
+                    app.auto_fingerprint = Some(fp);
+                }
+            }
+        }
+    }
+
+    let stable_ms = app
+        .auto_last_change
+        .map(|t| now.duration_since(t).as_millis())
+        .unwrap_or(0);
+    let since_last = app
+        .auto_last_translate
+        .map(|t| now.duration_since(t).as_millis())
+        .unwrap_or(u128::MAX);
+    if app.auto_dirty && !busy && stable_ms >= 180 && since_last >= 300 {
+        app.auto_dirty = false;
+        app.auto_last_translate = Some(now);
+        begin_translation(app, target, true);
+    }
+}
+
+fn handle_button_message(app: &mut App, msg: &MSG) {
+    match msg.message {
+        WM_LBUTTONDOWN => app.button.begin_drag(),
+        WM_MOUSEMOVE => {
+            if app.button.is_dragging() {
+                app.button.drag_to_cursor();
+            }
+        }
+        WM_LBUTTONUP => {
+            let moved = app.button.end_drag();
+            if moved {
+                save_ui_state(app);
+                if app.auto_mode {
+                    app.auto_fingerprint = None;
+                    app.auto_dirty = false;
+                    app.auto_last_change = Some(Instant::now());
+                }
+                util::log_line("floating button moved");
+            } else {
+                toggle_auto_mode(app);
+            }
+        }
+        WM_RBUTTONUP => {
+            let cmd = tray::show_menu(app.button.hwnd(), app.auto_mode, app.follow_capy);
+            handle_menu_command(app, cmd);
+        }
+        _ => {}
+    }
+}
+
+fn handle_menu_command(app: &mut App, cmd: Option<tray::TrayCommand>) {
+    match cmd {
+        Some(tray::TrayCommand::Translate) => manual_translate(app),
+        Some(tray::TrayCommand::Hide) => {
+            app.overlay.hide();
+            util::log_line("overlay hidden from menu");
+        }
+        Some(tray::TrayCommand::ToggleAuto) => toggle_auto_mode(app),
+        Some(tray::TrayCommand::ToggleFollowCapy) => set_follow_capy(app, !app.follow_capy),
+        Some(tray::TrayCommand::OpenConfigDir) => tray::open_config_dir(),
+        Some(tray::TrayCommand::Quit) => unsafe {
+            let _ = PostMessageW(
+                Some(app.overlay.hwnd()),
+                WM_HOTKEY,
+                WPARAM(HOTKEY_QUIT_ID as usize),
+                LPARAM(0),
+            );
+        },
+        None => {}
+    }
+}
+
+fn handle_tray(app: &mut App, event: u32) {
+    match event {
+        WM_LBUTTONUP => {
+            util::log_line("tray left click");
+            start_translation(app);
+        }
+        WM_RBUTTONUP => {
+            util::log_line("tray right click");
+            let cmd = tray::show_menu(app.overlay.hwnd(), app.auto_mode, app.follow_capy);
+            handle_menu_command(app, cmd);
+        }
+        _ => {}
+    }
+}
+
+fn handle_ready(app: &mut App) {
+    let outcome = { app.shared.lock().unwrap().take() };
+    let Some(outcome) = outcome else {
+        return;
+    };
+    if outcome.auto_requested && !app.auto_mode {
+        util::log_line("auto mode disabled; result discarded");
+        return;
+    }
+    match outcome.result {
+        Ok(payload) => {
+            let target = hwnd_from_raw(outcome.target);
+            let fg = unsafe { GetForegroundWindow() };
+            let target_active = fg == target || fg == app.overlay.hwnd() || fg == app.button.hwnd();
+            let still_valid =
+                unsafe { IsWindow(Some(target)).as_bool() && !IsIconic(target).as_bool() && target_active };
+            if !still_valid {
+                util::log_line("target changed during translation; result discarded");
+                if outcome.auto_requested {
+                    app.auto_dirty = true;
+                    app.auto_target = None;
+                }
+                return;
+            }
+            if payload.patches.is_empty() {
+                util::log_line("no translatable text found; overlay not shown");
+                app.overlay.hide();
+                if app.auto_mode {
+                    finish_auto_show(app, &payload);
+                }
+                return;
+            }
+            match app.overlay.show(&payload) {
+                Ok(()) => {
+                    app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
+                    app.edit_rects = payload.edit_rects.clone();
+                    app.button.raise();
+                    util::log_line(&format!("overlay shown with {} patches", payload.patches.len()));
+                    if app.auto_mode {
+                        finish_auto_show(app, &payload);
+                    }
+                }
+                Err(e) => {
+                    app.overlay.hide();
+                    util::log_line(&format!("failed to show overlay: {e:#}"));
+                }
+            }
+        }
+        Err(e) => {
+            util::log_line(&format!("translation failed: {e}"));
+            app.overlay.hide();
+            if outcome.auto_requested && app.auto_mode {
+                app.auto_dirty = false;
+                app.auto_last_change = Some(Instant::now());
+            }
+        }
+    }
+}
+
+fn finish_auto_show(app: &mut App, payload: &OverlayPayload) {
+    let target = hwnd_from_raw(payload.target_hwnd);
+    let current_fp = capture::capture_window_client(target).ok().and_then(|cap| {
+        if cap.image.width < 16 || cap.image.height < 16 {
+            return None;
+        }
+        let mut img = cap.image;
+        let mut exclusions: Vec<(i32, i32, i32, i32)> = if app.button.is_visible() {
+            vec![app.button.rect()]
+        } else {
+            Vec::new()
+        };
+        exclusions.extend_from_slice(&payload.edit_rects);
+        if !cap.printwindow {
+            for p in &payload.patches {
+                exclusions.push((payload.screen_x + p.x, payload.screen_y + p.y, p.w, p.h));
+            }
+        }
+        auto::mask_rects(&mut img, cap.x, cap.y, &exclusions);
+        Some(auto::frame_fingerprint(&img, cap.x, cap.y, &exclusions))
+    });
+    app.auto_last_change = Some(Instant::now());
+    if let Some(cur) = current_fp {
+        let changed = auto::fingerprint_changed(&payload.fingerprint, &cur);
+        app.auto_fingerprint = Some(cur);
+        app.auto_dirty = changed;
+        if changed {
+            util::log_line("auto: content changed during translation; will retranslate");
+        }
+    } else {
+        app.auto_fingerprint = None;
+        app.auto_dirty = false;
+    }
+}
+
+fn check_overlay_target(app: &mut App) {
+    if !app.overlay.visible() {
+        return;
+    }
+    let Some(target_raw) = app.overlay.target() else {
+        app.overlay.hide();
+        return;
+    };
+    let target = hwnd_from_raw(target_raw);
+    let fg = unsafe { GetForegroundWindow() };
+    let target_active = fg == target || fg == app.overlay.hwnd() || fg == app.button.hwnd();
+    let valid = unsafe { IsWindow(Some(target)).as_bool() && !IsIconic(target).as_bool() && target_active };
+    if !valid {
+        app.overlay.hide();
+        util::log_line("overlay hidden: target window no longer active");
+        return;
+    }
+    if let (Some(rect), Ok(current)) = (app.overlay_target_rect, capture::client_rect_on_screen(target)) {
+        if current != rect {
+            app.overlay.hide();
+            app.edit_rects.clear();
+            util::log_line("overlay hidden: target window geometry changed");
+        }
+    }
+}
