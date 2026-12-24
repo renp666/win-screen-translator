@@ -31,6 +31,8 @@ pub struct OverlayPayload {
     pub patches: Vec<Patch>,
     #[serde(default)]
     pub edit_rects: Vec<(i32, i32, i32, i32)>,
+    #[serde(default)]
+    pub ai_rects: Vec<(i32, i32, i32, i32)>,
     #[serde(skip)]
     pub fingerprint: Vec<u8>,
 }

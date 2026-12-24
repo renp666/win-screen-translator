@@ -20,6 +20,7 @@ pub fn run(
     mask_screen_rects: &[(i32, i32, i32, i32)],
     fallback_mask_rects: &[(i32, i32, i32, i32)],
     font_extra_px: i32,
+    exclude_ai_output: bool,
 ) -> Result<OverlayPayload> {
     let started = Instant::now();
     let hwnd = hwnd_from_raw(target_raw);
@@ -42,6 +43,11 @@ pub fn run(
     }
 
     let edit_rects = uia::edit_rects(hwnd);
+    let ai_rects = if exclude_ai_output {
+        uia::ai_output_rects(hwnd, (sx, sy, w, h))
+    } else {
+        Vec::new()
+    };
     let ocr_started = Instant::now();
     let lines = ocr::recognize(&img)?;
     let ocr_ms = ocr_started.elapsed().as_millis();
@@ -72,6 +78,7 @@ pub fn run(
             let lcy = sy + l.y + l.h / 2;
             edit_rects
                 .iter()
+                .chain(ai_rects.iter())
                 .any(|&(rx, ry, rw, rh)| lcx >= rx && lcx < rx + rw && lcy >= ry && lcy < ry + rh)
         })
         .collect();
@@ -165,6 +172,7 @@ pub fn run(
 
     let mut fp_exclude: Vec<(i32, i32, i32, i32)> = exclude_screen_rects.to_vec();
     fp_exclude.extend_from_slice(&edit_rects);
+    fp_exclude.extend_from_slice(&ai_rects);
     if !cap.printwindow {
         for p in &patches {
             fp_exclude.push((sx + p.x, sy + p.y, p.w, p.h));
@@ -187,6 +195,7 @@ pub fn run(
         height: h,
         patches,
         edit_rects,
+        ai_rects,
         fingerprint,
     })
 }

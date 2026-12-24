@@ -1,12 +1,19 @@
 use crate::util;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationScrollPattern, TreeScope_Descendants,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId,
+    UIA_PaneControlTypeId, UIA_ScrollPatternId,
 };
 
-pub fn edit_rects(hwnd: HWND) -> Vec<(i32, i32, i32, i32)> {
+type Rect = (i32, i32, i32, i32);
+
+pub fn edit_rects(hwnd: HWND) -> Vec<Rect> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
@@ -23,10 +30,7 @@ pub fn edit_rects(hwnd: HWND) -> Vec<(i32, i32, i32, i32)> {
                 return Vec::new();
             }
         };
-        let mut var = VARIANT::default();
-        (*var.Anonymous.Anonymous).vt = VT_I4;
-        (*var.Anonymous.Anonymous).Anonymous.lVal = UIA_EditControlTypeId.0;
-        let cond = match uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &var) {
+        let cond = match control_type_condition(&uia, UIA_EditControlTypeId.0) {
             Ok(c) => c,
             Err(e) => {
                 util::log_line(&format!("UIA CreatePropertyCondition failed: {e}"));
@@ -64,4 +68,174 @@ pub fn edit_rects(hwnd: HWND) -> Vec<(i32, i32, i32, i32)> {
         }
         rects
     }
+}
+
+fn control_type_condition(uia: &IUIAutomation, id: i32) -> windows::core::Result<IUIAutomationCondition> {
+    unsafe {
+        let mut var = VARIANT::default();
+        (*var.Anonymous.Anonymous).vt = VT_I4;
+        (*var.Anonymous.Anonymous).Anonymous.lVal = id;
+        uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &var)
+    }
+}
+
+fn build_container_condition(uia: &IUIAutomation) -> windows::core::Result<IUIAutomationCondition> {
+    unsafe {
+        let group = control_type_condition(uia, UIA_GroupControlTypeId.0)?;
+        let pane = control_type_condition(uia, UIA_PaneControlTypeId.0)?;
+        let document = control_type_condition(uia, UIA_DocumentControlTypeId.0)?;
+        let cond = uia.CreateOrCondition(&group, &pane)?;
+        uia.CreateOrCondition(&cond, &document)
+    }
+}
+
+fn rect_contains(outer: &Rect, inner: &Rect) -> bool {
+    inner.0 >= outer.0
+        && inner.1 >= outer.1
+        && inner.0 + inner.2 <= outer.0 + outer.2
+        && inner.1 + inner.3 <= outer.1 + outer.3
+}
+
+fn compute_ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(e) => {
+                util::log_line(&format!("UIA AI CoCreateInstance failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let root = match uia.ElementFromHandle(hwnd) {
+            Ok(r) => r,
+            Err(e) => {
+                util::log_line(&format!("UIA AI ElementFromHandle failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let cond = match build_container_condition(&uia) {
+            Ok(c) => c,
+            Err(e) => {
+                util::log_line(&format!("UIA AI condition failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let arr = match root.FindAll(TreeScope_Descendants, &cond) {
+            Ok(a) => a,
+            Err(e) => {
+                util::log_line(&format!("UIA AI FindAll failed: {e}"));
+                return Vec::new();
+            }
+        };
+        let (wx, wy, ww, wh) = window_rect;
+        if ww <= 0 || wh <= 0 {
+            return Vec::new();
+        }
+        let min_w = (ww as f32 * 0.30) as i32;
+        let min_h = (wh as f32 * 0.25) as i32;
+        let max_w = (ww as f32 * 0.95) as i32;
+        let max_h = (wh as f32 * 0.95) as i32;
+        let len = arr.Length().unwrap_or(0);
+        let mut candidates: Vec<Rect> = Vec::new();
+        for i in 0..len {
+            let Ok(el) = arr.GetElement(i) else {
+                continue;
+            };
+            if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(r) = el.CurrentBoundingRectangle() else {
+                continue;
+            };
+            let x = r.left;
+            let y = r.top;
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            if w < min_w || h < min_h || w < 80 || h < 80 {
+                continue;
+            }
+            if w >= max_w && h >= max_h {
+                continue;
+            }
+            let ix1 = x.max(wx);
+            let iy1 = y.max(wy);
+            let ix2 = (x + w).min(wx + ww);
+            let iy2 = (y + h).min(wy + wh);
+            if ix2 <= ix1 || iy2 <= iy1 {
+                continue;
+            }
+            let rect = (ix1, iy1, ix2 - ix1, iy2 - iy1);
+            let class = el.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
+            let class_match = class.contains("overflow-y-auto")
+                || class.contains("overflow-auto")
+                || class.contains("scroll");
+            let mut scrollable = class_match;
+            if !scrollable {
+                if let Ok(sp) = el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) {
+                    if sp.CurrentVerticallyScrollable().map(|b| b.as_bool()).unwrap_or(false) {
+                        let view = sp.CurrentVerticalViewSize().unwrap_or(100.0);
+                        if view < 95.0 {
+                            scrollable = true;
+                        }
+                    }
+                }
+            }
+            if scrollable {
+                candidates.push(rect);
+            }
+        }
+        candidates.sort_by_key(|r| -(r.2 as i64 * r.3 as i64));
+        candidates.dedup();
+        let mut rects: Vec<Rect> = Vec::new();
+        for rect in candidates {
+            if rects.iter().any(|outer| rect_contains(outer, &rect)) {
+                continue;
+            }
+            rects.push(rect);
+            if rects.len() >= 2 {
+                break;
+            }
+        }
+        rects
+    }
+}
+
+#[derive(Clone)]
+struct AiCacheEntry {
+    window_rect: Rect,
+    rects: Vec<Rect>,
+    at: Instant,
+}
+
+static AI_CACHE: OnceLock<Mutex<HashMap<isize, AiCacheEntry>>> = OnceLock::new();
+
+pub fn ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
+    let key = hwnd.0 as isize;
+    let cache = AI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(entry) = map.get(&key) {
+            if entry.window_rect == window_rect && entry.at.elapsed() < Duration::from_secs(3) {
+                return entry.rects.clone();
+            }
+        }
+    }
+    let rects = compute_ai_output_rects(hwnd, window_rect);
+    let previous = cache
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).map(|e| e.rects.clone()));
+    if previous.as_ref() != Some(&rects) && !rects.is_empty() {
+        util::log_line(&format!("UIA AI output regions: {} ({:?})", rects.len(), rects));
+    }
+    if let Ok(mut map) = cache.lock() {
+        map.insert(
+            key,
+            AiCacheEntry {
+                window_rect,
+                rects: rects.clone(),
+                at: Instant::now(),
+            },
+        );
+    }
+    rects
 }

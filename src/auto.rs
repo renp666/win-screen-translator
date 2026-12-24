@@ -47,6 +47,33 @@ pub fn frame_fingerprint(
     out
 }
 
+pub fn fingerprint_change_ratio(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 1.0;
+    }
+    let cells = a.len() / 3;
+    let mut changed = 0usize;
+    let mut compared = 0usize;
+    for i in 0..cells {
+        let o = i * 3;
+        if a[o] == 0 && a[o + 1] == 0 && a[o + 2] == 0 && b[o] == 0 && b[o + 1] == 0 && b[o + 2] == 0 {
+            continue;
+        }
+        compared += 1;
+        let d = (a[o] as i32 - b[o] as i32).abs()
+            + (a[o + 1] as i32 - b[o + 1] as i32).abs()
+            + (a[o + 2] as i32 - b[o + 2] as i32).abs();
+        if d > 45 {
+            changed += 1;
+        }
+    }
+    if compared == 0 {
+        0.0
+    } else {
+        changed as f32 / compared as f32
+    }
+}
+
 pub fn fingerprint_changed(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return true;

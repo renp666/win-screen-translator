@@ -9,13 +9,15 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **随目标应用启动**：默认跟随 Capy 和常见浏览器（Chrome / Edge / Firefox / Brave / Opera / Vivaldi / Arc），登录后由轻量守护进程等待目标应用；检测到目标应用启动时自动拉起/激活浮层并恢复自动翻译，目标应用退出时隐藏浮层和按钮并继续等待。可在托盘/按钮右键菜单中勾选或取消「随目标应用启动」，也可以在配置里自定义要跟随的 exe 列表。
 - 支持翻译**说明文字/长句**（在线机翻兜底）和**鼠标悬浮 tooltip / 弹出菜单**（`PrintWindow` + 同进程弹窗合成捕获）。
 - **输入框不翻译**：通过 UI Automation 找出目标窗口中的 Edit 输入控件，跳过其区域内的 OCR 文本，并把输入框区域从自动翻译指纹中排除；在输入框里打字不会触发重翻，也不会被译文浮层遮挡。
+- **AI 回复内容默认不翻译**：对 Capy、ChatGPT、Claude 等 AI 应用，默认跳过会话/思考输出区域（仍翻译侧栏、按钮、设置等界面文案）；可在托盘/按钮右键菜单勾选「翻译 AI 回复内容」或配置 `translate_ai_output=true` 开启。
+- **滚动优化**：鼠标滚轮滚动或页面大幅变化时立即隐藏旧译文浮层，等待滚动停止后再重新翻译；滚动期间丢弃过期结果，避免重影和频繁重翻。
 - **0.2.0 起更名为 `win-screen-translator`**（原名 `capy-zh-overlay`）：仓库、exe、数据目录、启动项、互斥量同步迁移；旧版配置/缓存/状态会自动迁移，旧启动项会被清理。
 
 ## 界面截图
 
 以下均为实际运行效果，不是只截插件本身：
 
-![Capy 桌面端翻译效果：界面文案、按钮和状态行被翻译成中文](docs/screenshot-capy.png)
+![Capy 桌面端翻译效果（默认设置）：侧栏、按钮和设置卡片被翻译成中文，Agent 会话输出保持原文](docs/screenshot-capy.png)
 
 ![Microsoft Edge 浏览器页面翻译效果：无需浏览器扩展，直接覆盖中文译文](docs/screenshot-browser.png)
 
@@ -51,6 +53,13 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.1 升级亮点
+
+1. **滚动防重影**：安装全局鼠标滚轮钩子；检测到滚轮滚动时立即隐藏旧浮层，并等待滚动停止约 350 ms 后再翻译；滚动期间到达的旧翻译结果会被丢弃。滚动条拖动/触控板/程序滚动等导致画面大范围变化（指纹变化 ≥ 12%）时也会立即隐藏旧浮层，避免旧译文停留在已滚走的位置。
+2. **AI 回复内容开关**：新增 `translate_ai_output`（默认 `false`）和 `ai_apps` 列表；默认对 AI 应用的会话/思考输出区域不做 OCR 翻译，也不把该区域计入自动翻译指纹，因此会话持续输出/滚动不会触发重翻；开启后翻译会话内容，并同样享受滚动优化。托盘/按钮右键菜单新增「翻译 AI 回复内容」勾选项。
+3. **AI 输出区域识别**：通过 UI Automation 查找 AI 应用主内容区的可滚动容器（Capy 的 `overflow-y-auto flex-1 flex-col` 会话容器，以及通用 `ScrollPattern` 可纵向滚动容器），将其矩形从 OCR 和指纹中排除；识别结果缓存 3 秒，窗口尺寸变化时自动刷新。
+4. **版本号**：按递增规则从 0.2.0 升到 0.2.1，未跳到 2.0。
+
 ## 0.2.0 升级亮点
 
 1. **通用目标应用跟随**：`follow_apps` 默认包含 `Capy.exe` 和常见浏览器；也可以加入任意桌面应用 exe（如 `Code.exe`、`Notepad.exe`、`WeChat.exe`）。守护进程检测到任一目标应用运行就拉起/激活浮层，全部退出后隐藏并等待。
@@ -67,7 +76,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.1) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。
@@ -93,7 +102,7 @@ cargo build --release
    - 显示 **`自动翻译 关`**（深色）：自动翻译未开启。
    - 点击按钮 → 变为 **`自动翻译 开`**（蓝色，带绿色圆点），立即翻译当前前台窗口；之后切换窗口、切换页面（窗口标题变化或画面内容变化）会自动重新翻译。
    - 再点一次按钮 → 关闭自动翻译并隐藏浮层。
-   - 右键按钮可打开菜单：翻译当前窗口 / 隐藏翻译浮层 / 开启或关闭自动翻译 / 随目标应用启动（勾选开关）/ 显示浮窗按钮（勾选开关）/ 编辑配置文件 / 打开配置目录 / 退出。
+   - 右键按钮可打开菜单：翻译当前窗口 / 隐藏翻译浮层 / 开启或关闭自动翻译 / 随目标应用启动（勾选开关）/ 显示浮窗按钮（勾选开关）/ 翻译 AI 回复内容（勾选开关，默认关闭）/ 编辑配置文件 / 打开配置目录 / 退出。
    - 按钮使用 `WS_EX_NOACTIVATE`，点击和拖动不会抢走目标窗口焦点；位置和自动翻译开关状态保存在 `state.json`，下次启动恢复。
 3. 手动模式（自动翻译关闭时）：
    - 按翻译热键（默认 **`Alt + Shift + T`**，可配置）：翻译当前前台窗口；再按一次隐藏并刷新。
@@ -102,7 +111,7 @@ cargo build --release
 4. 切换前台窗口、最小化目标窗口、移动/缩放目标窗口时，浮层会在 200 ms 内自动隐藏；自动翻译开启时会对新的前台窗口重新翻译。
 5. 托盘图标：
    - **左键单击**：同手动热键（自动翻译开启时先关闭自动翻译；否则翻译/隐藏当前窗口）。
-   - **右键单击**：菜单包含「翻译当前窗口」「隐藏翻译浮层」「开启/关闭自动翻译」「随目标应用启动」「显示浮窗按钮」「编辑配置文件」「打开配置目录」「退出」。
+   - **右键单击**：菜单包含「翻译当前窗口」「隐藏翻译浮层」「开启/关闭自动翻译」「随目标应用启动」「显示浮窗按钮」「翻译 AI 回复内容」「编辑配置文件」「打开配置目录」「退出」。
    - Windows 11 默认可能把新托盘图标收进任务栏右下角的 `^` 溢出区，点开即可看到。
 6. 退出：托盘/按钮右键 →「退出」，或按退出热键（默认 **`Alt + Shift + X`**），也可在任务管理器结束 `win-screen-translator.exe`。
 
@@ -142,7 +151,19 @@ cargo build --release
   "exclude_apps": [],
   "ocr_language": "auto",
   "mt_provider": "auto",
-  "show_button": true
+  "show_button": true,
+  "translate_ai_output": false,
+  "ai_apps": [
+    "Capy.exe",
+    "ChatGPT.exe",
+    "Claude.exe",
+    "Doubao.exe",
+    "Chatbox.exe",
+    "Cherry Studio.exe",
+    "Copilot.exe",
+    "Perplexity.exe",
+    "Gemini.exe"
+  ]
 }
 ```
 
@@ -162,6 +183,8 @@ cargo build --release
   - `"mymemory"`：只用 MyMemory；
   - `"off"`：关闭在线机翻，只用内置词典、自定义词典和正则规则。
 - `show_button`：是否显示常驻浮窗按钮（默认 `true`）。设为 `false` 后仍可用热键和托盘菜单；可在右键菜单中切换。
+- `translate_ai_output`：是否翻译 AI 应用的会话/思考输出内容（默认 `false`）。关闭时，程序通过 UIA 找到 AI 应用主内容区的可滚动会话容器，将其从 OCR 和自动翻译指纹中排除：侧栏、按钮、设置卡片等界面文案仍会翻译，但 Agent 的回复/思考/工具调用输出保持原文，也不会因为会话持续输出或滚动而触发重翻。开启后（或右键菜单勾选「翻译 AI 回复内容」）会翻译会话内容，并应用滚动防重影优化。
+- `ai_apps`：被识别为 AI 应用的进程名列表（默认包含 Capy、ChatGPT、Claude、豆包、Chatbox、Cherry Studio、Copilot、Perplexity、Gemini；可增删，大小写不敏感，可省略 `.exe`）。只有这些进程会应用 `translate_ai_output` 的会话区域排除；其他应用不受影响。
 - 支持的修饰键：`Ctrl`、`Alt`、`Shift`、`Win`；主按键支持 `A`–`Z`、`0`–`9`、`F1`–`F24`、`Space`、`Tab`、`Enter`、`Esc`、`Delete`、`Insert`、`Home`、`End`、`PageUp`、`PageDown`、方向键以及常见符号键（`-`、`=`、`[`、`]`、`;`、`'`、`,`、`.`、`/`、`` ` `` 等）。
 - 修改配置后需要退出并重新启动程序生效；托盘/按钮右键「编辑配置文件」可直接打开 `config.json`，「打开配置目录」可打开数据目录。
 - 如果配置的翻译热键全部注册失败（例如被其他程序占用），启动时会弹窗提示并写入 `overlay.log`。
@@ -251,6 +274,8 @@ node scripts/build-dict.mjs
   3. 画面指纹变化（包括 tooltip/菜单出现或消失），并等待约 180 ms 稳定后触发，避免动画/加载过程中频繁 OCR。
 - 同一目标窗口重新翻译时，旧浮层会保留到新译文准备好后再一次性替换，减少闪烁；如果新结果为空、翻译失败或目标窗口切换，则隐藏旧浮层。如果翻译期间内容又变化，会自动再翻译一次。
 - 自动翻译开启时，前台窗口是桌面/任务栏/开始菜单等无效窗口，或属于 `exclude_apps` 时，浮层隐藏并暂停；回到应用窗口后自动恢复。
+- **滚动防重影**：鼠标滚轮滚动时立即隐藏旧浮层，等待滚动停止约 350 ms 后再翻译；滚动期间到达的旧结果会被丢弃。滚动条拖动、触控板或程序滚动导致画面指纹变化 ≥ 12% 时也会立即隐藏旧浮层，避免旧译文停留在已滚走的位置。
+- **AI 回复内容**：当目标进程在 `ai_apps` 中且 `translate_ai_output=false` 时，UIA 识别出的会话/思考输出区域不参与 OCR，也不计入自动翻译指纹；因此 Agent 持续输出/滚动不会触发重翻，界面文案仍正常翻译。开启开关后会翻译会话内容，并同样应用滚动优化。
 - 自动翻译会作用于**任意前台应用窗口**（不只 Capy），因为它是系统级屏幕翻译工具。
 
 ## 构建
@@ -272,9 +297,11 @@ cargo build --release
 - 本机 rustup 1.100 的 `x86_64-pc-windows-gnu` 自带的 `self-contained` 目录默认缺少 GNU `as.exe`，导致 `windows-*` crate 的 raw-dylib 导入库生成失败（`dlltool: CreateProcess`）。已从 MSYS2 的 `mingw-w64-x86_64-binutils 2.47` 提取 `as.exe` 放到上述 `self-contained\as.exe`（与 `dlltool.exe` 同目录）。换机器构建时：要么安装 MSVC 生成工具改用 `x86_64-pc-windows-msvc`，要么同样补一个 GNU `as.exe` 到该目录。
 - 运行期不需要 Rust、MinGW 或任何额外 DLL；exe 是独立可执行文件。
 
-## 本机实测记录（0.2.0，Windows 11 Pro 26300，150% DPI，1920×1080）
+## 本机实测记录（0.2.1，Windows 11 Pro 26300，150% DPI，1920×1080）
 
-- **Capy 桌面端**：`PrintWindow` 捕获 1557×885 约 12–15 ms；Windows OCR 识别 33–34 行约 160–176 ms；自动翻译生成 19 个中文覆盖块（船长、新建船长、线程、完成设置、提交你的第一个 PR、初始化环境、连接 Slack 或 Linear、使用 Capy 发送 PR、已工作 N 分 N 秒、思考了 N 秒、探索了 N 个文件、N 万 tokens 等）；输入框占位文字 `Ask anything, @ to mention, / for commands` 被 UIA 排除，不翻译。
+- **Capy 桌面端（默认 `translate_ai_output=false`）**：`PrintWindow` 捕获 1557×885 约 11–15 ms；Windows OCR 识别 32–34 行约 190–230 ms；UIA 识别会话输出区域 `(672,150,1183,811)` 并排除，生成 10 个中文覆盖块（船长、新建船长、线程、完成设置、提交你的第一个 PR、初始化环境、连接 Slack 或 Linear、使用 Capy 发送 PR 等）；Agent 会话输出（Working for / Thought for / Explored 等）保持英文，不触发重翻；输入框占位文字 `Ask anything, @ to mention, / for commands` 被 UIA 排除，不翻译。
+- **Capy 开启 `translate_ai_output=true`**：不再排除会话区域，生成 16–19 个中文覆盖块（含已工作 N 分 N 秒、思考了 N 秒、检查当前前台窗口等）；会话内容翻译同样受滚动优化保护。
+- **滚动防重影实测**：在可滚动英文测试窗口中生成 12 个覆盖块后，用鼠标滚轮连续滚动；日志出现 `auto: scrolling; overlay hidden`，旧浮层立即隐藏；滚动停止后重新翻译并显示 11 个新位置覆盖块（高级选项、访问令牌、Webhook 和回调、备份还原、跨设备同步、离线模式等），未出现旧译文停留在原位置的重影。
 - **Microsoft Edge 浏览器**：本地英文测试页无需扩展，`PrintWindow` 捕获 1898×1009 约 30–37 ms；OCR 17–20 行约 144–166 ms；生成 8–10 个中文覆盖块（标题、说明段落、按钮「打开设置 / 开始翻译 / 了解更多」等）；截图见 `docs/screenshot-browser.png`。
 - **Google Translate 兜底**：本机 MyMemory 匿名配额已用尽（返回 429），`mt_provider="auto"` 自动使用 Google 免费端点成功翻译说明文字/长句（例如 `This sentence is not in the built-in dictionary and should be translated online.` → 「这句话内置词典中没有，需要在线翻译。」）；首次请求约 0.9–1.4 s，后续命中缓存约 0.2 s。
 - **自定义词典**：在 `custom-dict.json` 添加 `"Custom Test Label": "自定义测试标签"` 后，测试窗口该行由 Google 译文「定制测试标签」变为自定义译文「自定义测试标签」；日志显示 `custom dictionary loaded: 1 entries`。
@@ -291,6 +318,7 @@ cargo build --release
 - **长句机翻质量**：说明文字/长句通过 Google / MyMemory 逐行翻译，中文语序和术语可能不够自然；已知 Capy 文案优先走词典/相似行匹配，质量更好。Google 免费端点是**非官方、无 key** 接口，可能被限流、封锁或变更；MyMemory 匿名免费配额有限（约 5000 字符/天），配额用尽后会暂停该服务。可在 `config.json` 填 `mt_email` 提高 MyMemory 配额，或设 `mt_provider="off"` / `translate_sentences=false` 只翻 UI 标签。
 - **弹窗捕获范围**：只合成**同进程**、z-order 在目标窗口之上、可见的顶层弹窗（tooltip、菜单、popup）。其他进程的悬浮窗/输入法候选窗/系统通知不会被捕获；`PrintWindow` 对某些 GPU/DRM 窗口可能返回空白，此时回退到屏幕 `BitBlt`，如果目标被其他窗口遮挡，回退截图会包含遮挡内容。
 - **输入框排除依赖 UIA**：通过 UI Automation 的 Edit 控件矩形跳过输入框；如果某个应用不暴露 UIA 树或把输入框实现为非 Edit 控件，输入框内的文字仍可能被 OCR 翻译。Capy 桌面端实测会暴露 `Edit [Message]`，可正常排除；部分浏览器/网页输入框可能无法完全排除。
+- **AI 输出区域识别依赖 UIA**：默认通过 UIA 查找 AI 应用主内容区的可滚动容器（Capy 的 `overflow-y-auto flex-1 flex-col` 或通用 `ScrollPattern`）。如果某个 AI 应用不暴露 UIA 滚动容器，可能无法自动排除会话区域，此时可把该应用从 `ai_apps` 移除，或等待后续适配；Capy 实测可正确识别。
 - 浮层背景是采样纯色块，遇到渐变、图片或半透明背景可能有轻微色差；长译文会缩小字号并用省略号截断。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口；窗口移动/缩放后自动隐藏，需要重新触发。
 - 自动翻译每约 350–400 ms 轮询一次，`PrintWindow` 捕获约 12–85 ms/次，会有少量 CPU 占用；变化检测基于粗粒度指纹，极小区域的变化可能低于阈值。

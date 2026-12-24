@@ -17,6 +17,7 @@ pub enum TrayCommand {
     ToggleAuto,
     ToggleFollowCapy,
     ToggleButton,
+    ToggleAiOutput,
     EditConfig,
     OpenConfigDir,
     Quit,
@@ -89,7 +90,13 @@ impl Drop for Tray {
     }
 }
 
-pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool, show_button: bool) -> Option<TrayCommand> {
+pub fn show_menu(
+    hwnd: HWND,
+    auto_on: bool,
+    follow_capy: bool,
+    show_button: bool,
+    translate_ai_output: bool,
+) -> Option<TrayCommand> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("翻译当前窗口"));
@@ -102,6 +109,8 @@ pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool, show_button: bool
         let _ = AppendMenuW(menu, follow_flags, 4, w!("随目标应用启动"));
         let button_flags = if show_button { MF_STRING | MF_CHECKED } else { MF_STRING };
         let _ = AppendMenuW(menu, button_flags, 7, w!("显示浮窗按钮"));
+        let ai_flags = if translate_ai_output { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let _ = AppendMenuW(menu, ai_flags, 9, w!("翻译 AI 回复内容"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 8, w!("编辑配置文件"));
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("打开配置目录"));
@@ -132,6 +141,7 @@ pub fn show_menu(hwnd: HWND, auto_on: bool, follow_capy: bool, show_button: bool
             6 => Some(TrayCommand::Quit),
             7 => Some(TrayCommand::ToggleButton),
             8 => Some(TrayCommand::EditConfig),
+            9 => Some(TrayCommand::ToggleAiOutput),
             _ => None,
         }
     }

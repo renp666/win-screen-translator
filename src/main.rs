@@ -11,6 +11,7 @@ mod ocr;
 mod ocrfix;
 mod overlay;
 mod pipeline;
+mod scroll;
 mod translate;
 mod tray;
 mod uia;
@@ -66,6 +67,8 @@ struct App {
     follow_capy: bool,
     follow_apps: Vec<String>,
     show_button: bool,
+    translate_ai_output: bool,
+    ai_rects: Vec<(i32, i32, i32, i32)>,
     target_running: bool,
     last_target_check: Option<Instant>,
     tray_tip_base: String,
@@ -163,8 +166,10 @@ fn run() -> Result<()> {
     let ocr_language = cfg.ocr_language.trim().to_string();
     let mt_provider = cfg.mt_provider.trim().to_string();
     let show_button = cfg.show_button;
+    let translate_ai_output = cfg.translate_ai_output;
+    let ai_apps = capy::normalize_apps(&cfg.ai_apps);
     util::log_line(&format!(
-        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}, follow_apps=[{}], exclude_apps=[{}], ocr_language='{}', mt_provider='{}', show_button={}",
+        "config: hotkey='{}', quit_hotkey='{}', font_extra_px={}, button_font_px={}, follow_capy={}, follow_apps=[{}], exclude_apps=[{}], ocr_language='{}', mt_provider='{}', show_button={}, translate_ai_output={}, ai_apps=[{}]",
         cfg.hotkey,
         cfg.quit_hotkey,
         font_extra_px,
@@ -174,10 +179,13 @@ fn run() -> Result<()> {
         exclude_apps.join(", "),
         ocr_language,
         mt_provider,
-        show_button
+        show_button,
+        translate_ai_output,
+        ai_apps.join(", ")
     ));
     ocr::set_preferred_language(&ocr_language);
     capy::set_exclude_apps(&exclude_apps);
+    capy::set_ai_apps(&ai_apps);
     if follow_capy {
         match autostart::enable() {
             Ok(()) => util::log_line("auto-start registry entry enabled"),
@@ -205,6 +213,13 @@ fn run() -> Result<()> {
 
     let overlay = Overlay::create()?;
     let overlay_hwnd = overlay.hwnd();
+    let mouse_hook = match scroll::install() {
+        Ok(hook) => Some(hook),
+        Err(e) => {
+            util::log_line(&format!("failed to install mouse wheel hook: {e:#}"));
+            None
+        }
+    };
 
     let ui_state = button::load_state();
     let mut button = FloatingButton::create(
@@ -313,6 +328,8 @@ fn run() -> Result<()> {
         follow_capy,
         follow_apps,
         show_button,
+        translate_ai_output,
+        ai_rects: Vec::new(),
         target_running,
         last_target_check: None,
         tray_tip_base: tip,
@@ -369,6 +386,9 @@ fn run() -> Result<()> {
     }
 
     app.overlay.hide();
+    if let Some(hook) = mouse_hook {
+        scroll::uninstall(hook);
+    }
     if let Some(mut t) = app.tray.take() {
         t.remove();
     }
@@ -487,9 +507,10 @@ fn begin_translation(app: &mut App, target: HWND, auto_requested: bool) {
     let target_raw = target.0 as isize;
     app.last_target = Some(target_raw);
     let same_target = app.overlay.visible() && app.overlay.target() == Some(target_raw);
-    if !same_target {
+    if !same_target || !auto_requested {
         app.overlay.hide();
     }
+    let exclude_ai_output = !app.translate_ai_output && capy::is_ai_app_hwnd(target);
     let translator = app.translator.clone();
     let shared = app.shared.clone();
     let busy = app.busy.clone();
@@ -522,6 +543,7 @@ fn begin_translation(app: &mut App, target: HWND, auto_requested: bool) {
             &mask_rects,
             &fallback_mask_rects,
             font_extra_px,
+            exclude_ai_output,
         ) {
             Ok(payload) => WorkerOutcome {
                 target: target_raw,
@@ -556,6 +578,8 @@ fn set_auto_mode(app: &mut App, on: bool) {
         util::log_line(&format!("failed to update floating button: {e:#}"));
     }
     save_ui_state(app);
+    app.edit_rects.clear();
+    app.ai_rects.clear();
     if on {
         app.auto_target = None;
         app.auto_title = None;
@@ -609,6 +633,8 @@ fn check_target_state(app: &mut App) {
         if app.show_button {
             app.button.raise();
         }
+        app.edit_rects.clear();
+        app.ai_rects.clear();
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
@@ -624,6 +650,8 @@ fn check_target_state(app: &mut App) {
         util::log_line("target apps exited; hiding overlay and waiting");
         app.overlay.hide();
         app.button.set_visible(false);
+        app.edit_rects.clear();
+        app.ai_rects.clear();
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
@@ -659,6 +687,8 @@ fn set_follow_capy(app: &mut App, on: bool) {
         app.button.raise();
     }
     app.overlay.hide();
+    app.edit_rects.clear();
+    app.ai_rects.clear();
     app.auto_target = None;
     app.auto_title = None;
     app.auto_fingerprint = None;
@@ -691,6 +721,32 @@ fn set_show_button(app: &mut App, on: bool) {
     });
 }
 
+fn set_translate_ai_output(app: &mut App, on: bool) {
+    if app.translate_ai_output == on {
+        return;
+    }
+    app.translate_ai_output = on;
+    config::set_translate_ai_output(on);
+    app.overlay.hide();
+    app.edit_rects.clear();
+    app.ai_rects.clear();
+    app.auto_target = None;
+    app.auto_title = None;
+    app.auto_fingerprint = None;
+    app.auto_dirty = true;
+    app.auto_last_change = Some(Instant::now());
+    app.auto_last_poll = None;
+    app.auto_last_translate = None;
+    util::log_line(if on {
+        "AI output translation enabled"
+    } else {
+        "AI output translation disabled"
+    });
+    if app.auto_mode {
+        auto_tick(app);
+    }
+}
+
 fn auto_tick(app: &mut App) {
     if !app.auto_mode || app.button.is_dragging() || (app.follow_capy && !app.target_running) {
         return;
@@ -714,6 +770,7 @@ fn auto_tick(app: &mut App) {
         app.auto_title = Some(window_title(target));
         app.last_target = Some(target_raw);
         app.edit_rects.clear();
+        app.ai_rects.clear();
         app.overlay.hide();
         app.auto_fingerprint = None;
         app.auto_dirty = true;
@@ -734,6 +791,17 @@ fn auto_tick(app: &mut App) {
         }
     }
 
+    if scroll::is_scrolling(350) {
+        if app.overlay.visible() {
+            app.overlay.hide();
+            util::log_line("auto: scrolling; overlay hidden");
+        }
+        app.auto_dirty = true;
+        app.auto_last_change = Some(now);
+        app.auto_fingerprint = None;
+        return;
+    }
+
     let busy = app.busy.load(Ordering::SeqCst);
     if !busy {
         let due = app
@@ -751,6 +819,7 @@ fn auto_tick(app: &mut App) {
                         Vec::new()
                     };
                     exclusions.extend_from_slice(&app.edit_rects);
+                    exclusions.extend_from_slice(&app.ai_rects);
                     if !cap.printwindow {
                         exclusions.extend_from_slice(app.overlay.patch_rects());
                     }
@@ -758,9 +827,18 @@ fn auto_tick(app: &mut App) {
                     let fp = auto::frame_fingerprint(&img, cap.x, cap.y, &exclusions);
                     if let Some(prev) = &app.auto_fingerprint {
                         if auto::fingerprint_changed(prev, &fp) {
+                            let ratio = auto::fingerprint_change_ratio(prev, &fp);
                             app.auto_last_change = Some(now);
                             app.auto_dirty = true;
-                            util::log_line("auto: page changed");
+                            if ratio >= 0.12 && app.overlay.visible() {
+                                app.overlay.hide();
+                                util::log_line(&format!(
+                                    "auto: large page change ({:.0}%); overlay hidden",
+                                    ratio * 100.0
+                                ));
+                            } else {
+                                util::log_line(&format!("auto: page changed ({:.0}%)", ratio * 100.0));
+                            }
                         }
                     }
                     app.auto_fingerprint = Some(fp);
@@ -807,7 +885,13 @@ fn handle_button_message(app: &mut App, msg: &MSG) {
             }
         }
         WM_RBUTTONUP => {
-            let cmd = tray::show_menu(app.button.hwnd(), app.auto_mode, app.follow_capy, app.show_button);
+            let cmd = tray::show_menu(
+                app.button.hwnd(),
+                app.auto_mode,
+                app.follow_capy,
+                app.show_button,
+                app.translate_ai_output,
+            );
             handle_menu_command(app, cmd);
         }
         _ => {}
@@ -824,6 +908,9 @@ fn handle_menu_command(app: &mut App, cmd: Option<tray::TrayCommand>) {
         Some(tray::TrayCommand::ToggleAuto) => toggle_auto_mode(app),
         Some(tray::TrayCommand::ToggleFollowCapy) => set_follow_capy(app, !app.follow_capy),
         Some(tray::TrayCommand::ToggleButton) => set_show_button(app, !app.show_button),
+        Some(tray::TrayCommand::ToggleAiOutput) => {
+            set_translate_ai_output(app, !app.translate_ai_output)
+        }
         Some(tray::TrayCommand::EditConfig) => tray::open_config_file(),
         Some(tray::TrayCommand::OpenConfigDir) => tray::open_config_dir(),
         Some(tray::TrayCommand::Quit) => unsafe {
@@ -846,7 +933,13 @@ fn handle_tray(app: &mut App, event: u32) {
         }
         WM_RBUTTONUP => {
             util::log_line("tray right click");
-            let cmd = tray::show_menu(app.overlay.hwnd(), app.auto_mode, app.follow_capy, app.show_button);
+            let cmd = tray::show_menu(
+                app.overlay.hwnd(),
+                app.auto_mode,
+                app.follow_capy,
+                app.show_button,
+                app.translate_ai_output,
+            );
             handle_menu_command(app, cmd);
         }
         _ => {}
@@ -860,6 +953,14 @@ fn handle_ready(app: &mut App) {
     };
     if outcome.auto_requested && !app.auto_mode {
         util::log_line("auto mode disabled; result discarded");
+        return;
+    }
+    if outcome.auto_requested && scroll::is_scrolling(350) {
+        util::log_line("scrolling; auto result discarded");
+        app.auto_dirty = true;
+        app.auto_last_change = Some(Instant::now());
+        app.auto_fingerprint = None;
+        app.overlay.hide();
         return;
     }
     match outcome.result {
@@ -877,6 +978,8 @@ fn handle_ready(app: &mut App) {
                 }
                 return;
             }
+            app.edit_rects = payload.edit_rects.clone();
+            app.ai_rects = payload.ai_rects.clone();
             if payload.patches.is_empty() {
                 util::log_line("no translatable text found; overlay not shown");
                 app.overlay.hide();
@@ -888,7 +991,6 @@ fn handle_ready(app: &mut App) {
             match app.overlay.show(&payload) {
                 Ok(()) => {
                     app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
-                    app.edit_rects = payload.edit_rects.clone();
                     app.button.raise();
                     util::log_line(&format!("overlay shown with {} patches", payload.patches.len()));
                     if app.auto_mode {
@@ -925,6 +1027,7 @@ fn finish_auto_show(app: &mut App, payload: &OverlayPayload) {
             Vec::new()
         };
         exclusions.extend_from_slice(&payload.edit_rects);
+        exclusions.extend_from_slice(&payload.ai_rects);
         if !cap.printwindow {
             for p in &payload.patches {
                 exclusions.push((payload.screen_x + p.x, payload.screen_y + p.y, p.w, p.h));
@@ -968,6 +1071,7 @@ fn check_overlay_target(app: &mut App) {
         if current != rect {
             app.overlay.hide();
             app.edit_rects.clear();
+            app.ai_rects.clear();
             util::log_line("overlay hidden: target window geometry changed");
         }
     }

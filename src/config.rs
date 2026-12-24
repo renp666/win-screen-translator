@@ -47,6 +47,23 @@ fn default_mt_provider() -> String {
     "auto".to_string()
 }
 
+fn default_ai_apps() -> Vec<String> {
+    [
+        "Capy.exe",
+        "ChatGPT.exe",
+        "Claude.exe",
+        "Doubao.exe",
+        "Chatbox.exe",
+        "Cherry Studio.exe",
+        "Copilot.exe",
+        "Perplexity.exe",
+        "Gemini.exe",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     pub hotkey: String,
@@ -71,6 +88,10 @@ pub struct Config {
     pub mt_provider: String,
     #[serde(default = "default_true")]
     pub show_button: bool,
+    #[serde(default)]
+    pub translate_ai_output: bool,
+    #[serde(default = "default_ai_apps")]
+    pub ai_apps: Vec<String>,
 }
 
 impl Default for Config {
@@ -88,6 +109,8 @@ impl Default for Config {
             ocr_language: default_ocr_language(),
             mt_provider: default_mt_provider(),
             show_button: true,
+            translate_ai_output: false,
+            ai_apps: default_ai_apps(),
         }
     }
 }
@@ -132,6 +155,12 @@ pub fn set_follow_capy(on: bool) {
 pub fn set_show_button(on: bool) {
     let mut cfg = load_config();
     cfg.show_button = on;
+    save_config(&cfg);
+}
+
+pub fn set_translate_ai_output(on: bool) {
+    let mut cfg = load_config();
+    cfg.translate_ai_output = on;
     save_config(&cfg);
 }
 
