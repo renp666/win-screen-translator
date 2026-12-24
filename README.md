@@ -20,7 +20,7 @@ Windows 系统级"外挂翻译"小工具：对当前前台窗口（主要是 Cap
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/capy-zh-overlay.exe`](dist/capy-zh-overlay.exe)（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/capy-zh-overlay.exe`](dist/capy-zh-overlay.exe)，或从 [Releases](https://github.com/renp666/capy-zh-overlay/releases) 下载 `capy-zh-overlay.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随 Capy 启动」：程序会写入当前用户启动项，登录后由守护进程等待 Capy，Capy 启动时自动拉起浮层。可在右键菜单中取消。
