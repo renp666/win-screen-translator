@@ -10,6 +10,7 @@ struct CacheEntry {
     target: isize,
     rect: (i32, i32, i32, i32),
     title: String,
+    popup_rects: Vec<(i32, i32, i32, i32)>,
     structure_fp: Vec<u64>,
     payload: OverlayPayload,
     last_used: Instant,
@@ -41,6 +42,7 @@ impl FrameCache {
         target: isize,
         rect: (i32, i32, i32, i32),
         title: &str,
+        popup_rects: &[(i32, i32, i32, i32)],
         structure_fp: &[u64],
     ) -> Option<OverlayPayload> {
         self.cleanup();
@@ -49,6 +51,7 @@ impl FrameCache {
             entry.target == target
                 && entry.rect == rect
                 && entry.title == title
+                && entry.popup_rects == popup_rects
                 && !auto::structure_changed(&entry.structure_fp, structure_fp)
         });
         let Some(entry) = entry else {
@@ -65,6 +68,11 @@ impl FrameCache {
                     util::log_line(&format!(
                         "frame cache: title mismatch {:?} vs {:?}",
                         entry.title, title
+                    ));
+                } else if entry.popup_rects != popup_rects {
+                    util::log_line(&format!(
+                        "frame cache: popup mismatch {:?} vs {:?}",
+                        entry.popup_rects, popup_rects
                     ));
                 } else if auto::structure_changed(&entry.structure_fp, structure_fp) {
                     let (c4, c6, c8, c10, max_diff, cells) =
@@ -87,6 +95,7 @@ impl FrameCache {
         target: isize,
         rect: (i32, i32, i32, i32),
         title: String,
+        popup_rects: Vec<(i32, i32, i32, i32)>,
         structure_fp: Vec<u64>,
         payload: OverlayPayload,
     ) {
@@ -95,12 +104,14 @@ impl FrameCache {
             !(entry.target == target
                 && entry.rect == rect
                 && entry.title == title
+                && entry.popup_rects == popup_rects
                 && !auto::structure_changed(&entry.structure_fp, &structure_fp))
         });
         self.entries.push(CacheEntry {
             target,
             rect,
             title,
+            popup_rects,
             structure_fp,
             payload,
             last_used: Instant::now(),

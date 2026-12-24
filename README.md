@@ -60,6 +60,13 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.11 升级亮点
+
+1. **浮层粘住，不再中英来回切换**：菜单/弹窗/页面内容变化时不再先隐藏旧浮层，旧中文保持显示，等新译文准备好后原地替换；鼠标移动、悬停高亮、子菜单打开/关闭、滚动内容变化都不会再闪回英文。
+2. **弹层缓存**：帧缓存加入弹层矩形作为 key，弹层打开期间也允许缓存；悬停高亮等颜色变化使用更宽松阈值，移回已翻译过的菜单项可直接命中缓存并瞬间替换。
+3. **保留必要隐藏**：关闭自动翻译/插件、目标窗口切换/最小化、或新内容没有可翻译文本时才隐藏；翻译失败或稳定性校验失败时保留旧浮层，不再闪英文。
+4. **版本号**：按递增规则从 0.2.10 升到 0.2.11，未跳到 2.0。
+
 ## 0.2.10 升级亮点
 
 1. **Capy 下钻菜单/侧边面板正常翻译**：弹层识别从 `List` 扩展到 `Menu`（线程顶部「…」菜单等 `bg-popover` + `shadow-overlay` 弹层），并把 AI 输出容器内的右侧分栏面板（`min-w-0 flex-1 flex-col`，如「New tab」子代理/浏览器/终端/文件面板）从 AI 输出排除区域中扣除，打开这些下钻页面时会触发翻译并显示中文。
@@ -141,7 +148,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.10) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.11) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。

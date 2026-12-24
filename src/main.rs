@@ -886,16 +886,15 @@ fn auto_tick(app: &mut App) {
                         app.auto_popup_rects = popup_rects.clone();
                         app.auto_dirty = true;
                         app.auto_last_change = Some(now);
-                        if app.overlay.visible() {
-                            app.overlay.hide();
-                        }
                         if popup_active {
                             util::log_line(&format!(
-                                "auto: popup detected ({:?}); included in fingerprint",
+                                "auto: popup detected ({:?}); included in fingerprint; overlay kept",
                                 popup_rects
                             ));
                         } else {
-                            util::log_line("auto: popup closed; AI output exclusion restored");
+                            util::log_line(
+                                "auto: popup closed; AI output exclusion restored; overlay kept",
+                            );
                         }
                     }
                     let ai_exclusions = uia::subtract_rects(&app.ai_rects, &popup_rects);
@@ -930,14 +929,10 @@ fn auto_tick(app: &mut App) {
                         app.auto_last_change = Some(now);
                         app.auto_dirty = true;
                         if scrolling {
-                            if app.overlay.visible() {
-                                app.overlay.hide();
-                                util::log_line("auto: scrolling; content changed; overlay hidden");
-                            }
-                        } else if color_ratio >= 0.12 && app.overlay.visible() {
-                            app.overlay.hide();
+                            util::log_line("auto: scrolling; content changed; overlay kept");
+                        } else if color_ratio >= 0.12 {
                             util::log_line(&format!(
-                                "auto: large page change ({:.0}%); overlay hidden",
+                                "auto: large page change ({:.0}%); overlay kept",
                                 color_ratio * 100.0
                             ));
                         } else if structure_changed {
@@ -946,16 +941,9 @@ fn auto_tick(app: &mut App) {
                                 .as_ref()
                                 .map(|prev| auto::structure_change_stats(prev, &sfp))
                                 .unwrap_or((0, 0, 0, 0, 0, 0));
-                            if app.overlay.visible() && c6 >= 20 {
-                                app.overlay.hide();
-                                util::log_line(&format!(
-                                    "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff}); overlay hidden"
-                                ));
-                            } else {
-                                util::log_line(&format!(
-                                    "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff})"
-                                ));
-                            }
+                            util::log_line(&format!(
+                                "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff}); overlay kept"
+                            ));
                         }
                     }
                     app.auto_fingerprint = Some(fp);
@@ -983,60 +971,69 @@ fn auto_tick(app: &mut App) {
         let rect = current_rect.or_else(|| capture::client_rect_on_screen(target).ok());
         let title = app.auto_title.clone().unwrap_or_default();
         let mut cache_hit = false;
-        if app.auto_popup_rects.is_empty() {
-            if let (Some(rect), Some(sfp), Some(fp)) = (
+        if let (Some(rect), Some(sfp), Some(fp)) = (
+            rect,
+            app.auto_structure_fingerprint.clone(),
+            app.auto_fingerprint.clone(),
+        ) {
+            if let Some(payload) = app.frame_cache.get(
+                target_raw,
                 rect,
-                app.auto_structure_fingerprint.clone(),
-                app.auto_fingerprint.clone(),
+                &title,
+                &app.auto_popup_rects,
+                &sfp,
             ) {
-                if let Some(payload) = app.frame_cache.get(target_raw, rect, &title, &sfp) {
-                    let color_ratio = auto::fingerprint_change_ratio(&payload.fingerprint, &fp);
-                    util::log_line(&format!(
-                        "auto: cache candidate color_ratio={:.3}",
-                        color_ratio
-                    ));
-                    if color_ratio < 0.12 {
-                        app.edit_rects = payload.edit_rects.clone();
-                        app.ai_rects = payload.ai_rects.clone();
-                        app.special_rects = payload.special_rects.clone();
-                        app.auto_popup_rects = payload.popup_rects.clone();
-                        if payload.patches.is_empty() {
-                            app.overlay.hide();
-                            util::log_line("auto: cache hit (0 patches); overlay hidden");
-                            cache_hit = true;
-                        } else {
-                            match app.overlay.show(&payload) {
-                                Ok(()) => {
-                                    app.overlay_target_rect =
-                                        capture::client_rect_on_screen(target).ok();
-                                    app.button.raise();
-                                    util::log_line(&format!(
-                                        "auto: cache hit ({} patches); overlay reused",
-                                        payload.patches.len()
-                                    ));
-                                    cache_hit = true;
-                                }
-                                Err(e) => {
-                                    app.overlay.hide();
-                                    util::log_line(&format!(
-                                        "failed to show cached overlay: {e:#}"
-                                    ));
-                                }
+                let color_ratio = auto::fingerprint_change_ratio(&payload.fingerprint, &fp);
+                let color_threshold = if app.auto_popup_rects.is_empty() {
+                    0.12
+                } else {
+                    0.30
+                };
+                util::log_line(&format!(
+                    "auto: cache candidate color_ratio={:.3}",
+                    color_ratio
+                ));
+                if color_ratio < color_threshold {
+                    app.edit_rects = payload.edit_rects.clone();
+                    app.ai_rects = payload.ai_rects.clone();
+                    app.special_rects = payload.special_rects.clone();
+                    app.auto_popup_rects = payload.popup_rects.clone();
+                    if payload.patches.is_empty() {
+                        app.overlay.hide();
+                        util::log_line("auto: cache hit (0 patches); overlay hidden");
+                        cache_hit = true;
+                    } else {
+                        match app.overlay.show(&payload) {
+                            Ok(()) => {
+                                app.overlay_target_rect =
+                                    capture::client_rect_on_screen(target).ok();
+                                app.button.raise();
+                                util::log_line(&format!(
+                                    "auto: cache hit ({} patches); overlay reused",
+                                    payload.patches.len()
+                                ));
+                                cache_hit = true;
+                            }
+                            Err(e) => {
+                                app.overlay.hide();
+                                util::log_line(&format!(
+                                    "failed to show cached overlay: {e:#}"
+                                ));
                             }
                         }
-                        if cache_hit {
-                            app.auto_dirty = false;
-                            app.auto_last_change = Some(now);
-                        }
-                    } else {
-                        util::log_line("auto: cache skipped (large color change)");
+                    }
+                    if cache_hit {
+                        app.auto_dirty = false;
+                        app.auto_last_change = Some(now);
                     }
                 } else {
-                    util::log_line(&format!(
-                        "auto: cache miss (entries={})",
-                        app.frame_cache.len()
-                    ));
+                    util::log_line("auto: cache skipped (large color change)");
                 }
+            } else {
+                util::log_line(&format!(
+                    "auto: cache miss (entries={})",
+                    app.frame_cache.len()
+                ));
             }
         }
         if !cache_hit {
@@ -1141,12 +1138,11 @@ fn handle_ready(app: &mut App) {
         return;
     }
     if outcome.auto_requested && scroll::is_scrolling(800) {
-        util::log_line("scrolling; auto result discarded");
+        util::log_line("scrolling; auto result discarded; overlay kept");
         app.auto_dirty = true;
         app.auto_last_change = Some(Instant::now());
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
-        app.overlay.hide();
         return;
     }
     match outcome.result {
@@ -1169,7 +1165,6 @@ fn handle_ready(app: &mut App) {
             app.special_rects = payload.special_rects.clone();
             app.auto_popup_rects = payload.popup_rects.clone();
             if app.auto_mode && !check_auto_stability(app, &payload) {
-                app.overlay.hide();
                 app.auto_dirty = true;
                 app.auto_last_change = Some(Instant::now());
                 return;
@@ -1177,21 +1172,18 @@ fn handle_ready(app: &mut App) {
             app.auto_structure_fingerprint = Some(payload.structure_fingerprint.clone());
             let cache_rect = (payload.screen_x, payload.screen_y, payload.width, payload.height);
             let cache_title = app.auto_title.clone().unwrap_or_default();
-            if payload.popup_rects.is_empty() {
-                app.frame_cache.put(
-                    payload.target_hwnd,
-                    cache_rect,
-                    cache_title,
-                    payload.structure_fingerprint.clone(),
-                    payload.clone(),
-                );
-                util::log_line(&format!(
-                    "frame cache: stored ({} entries)",
-                    app.frame_cache.len()
-                ));
-            } else {
-                util::log_line("frame cache: skipped (popup active)");
-            }
+            app.frame_cache.put(
+                payload.target_hwnd,
+                cache_rect,
+                cache_title,
+                payload.popup_rects.clone(),
+                payload.structure_fingerprint.clone(),
+                payload.clone(),
+            );
+            util::log_line(&format!(
+                "frame cache: stored ({} entries)",
+                app.frame_cache.len()
+            ));
             if payload.patches.is_empty() {
                 util::log_line("no translatable text found; overlay not shown");
                 app.overlay.hide();
@@ -1210,8 +1202,7 @@ fn handle_ready(app: &mut App) {
             }
         }
         Err(e) => {
-            util::log_line(&format!("translation failed: {e}"));
-            app.overlay.hide();
+            util::log_line(&format!("translation failed: {e}; overlay kept"));
             if outcome.auto_requested && app.auto_mode {
                 app.auto_dirty = false;
                 app.auto_last_change = Some(Instant::now());
