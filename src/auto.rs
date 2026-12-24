@@ -84,6 +84,42 @@ fn luma(c: [u8; 3]) -> i32 {
     (c[0] as i32 * 299 + c[1] as i32 * 587 + c[2] as i32 * 114) / 1000
 }
 
+fn cell_structure_mask(
+    img: &Image,
+    x: i32,
+    y: i32,
+    origin_x: i32,
+    origin_y: i32,
+    clamp_rect: Option<(i32, i32, i32, i32)>,
+) -> u64 {
+    let mut lumas = [0i32; 49];
+    let mut samples = 0usize;
+    for oy in (-9..=9).step_by(3) {
+        for ox in (-9..=9).step_by(3) {
+            let mut px = (x + ox).clamp(0, img.width - 1);
+            let mut py = (y + oy).clamp(0, img.height - 1);
+            if let Some((rx, ry, rw, rh)) = clamp_rect {
+                let gx = (origin_x + px).clamp(rx, rx + rw - 1);
+                let gy = (origin_y + py).clamp(ry, ry + rh - 1);
+                px = (gx - origin_x).clamp(0, img.width - 1);
+                py = (gy - origin_y).clamp(0, img.height - 1);
+            }
+            lumas[samples] = luma(img.pixel(px, py));
+            samples += 1;
+        }
+    }
+    let mut sorted = lumas;
+    sorted[..samples].sort_unstable();
+    let median = sorted[samples / 2];
+    let mut mask = 0u64;
+    for (i, &l) in lumas[..samples].iter().enumerate() {
+        if (l - median).abs() > 50 {
+            mask |= 1u64 << i;
+        }
+    }
+    mask
+}
+
 pub fn structure_fingerprint(
     img: &Image,
     origin_x: i32,
@@ -103,32 +139,77 @@ pub fn structure_fingerprint(
             if excluded {
                 out.push(u64::MAX);
             } else {
-                let mut lumas = [0i32; 49];
-                let mut samples = 0usize;
-                for oy in (-9..=9).step_by(3) {
-                    for ox in (-9..=9).step_by(3) {
-                        let px = (x + ox).clamp(0, img.width - 1);
-                        let py = (y + oy).clamp(0, img.height - 1);
-                        lumas[samples] = luma(img.pixel(px, py));
-                        samples += 1;
-                    }
-                }
-                let mut sorted = lumas;
-                sorted[..samples].sort_unstable();
-                let median = sorted[samples / 2];
-                let mut mask = 0u64;
-                for (i, &l) in lumas[..samples].iter().enumerate() {
-                    if (l - median).abs() > 50 {
-                        mask |= 1u64 << i;
-                    }
-                }
-                out.push(mask);
+                out.push(cell_structure_mask(img, x, y, origin_x, origin_y, None));
             }
             x += CELL;
         }
         y += CELL;
     }
     out
+}
+
+pub fn structure_fingerprint_in_rects(
+    img: &Image,
+    origin_x: i32,
+    origin_y: i32,
+    rects: &[(i32, i32, i32, i32)],
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut y = CELL / 2;
+    while y < img.height {
+        let mut x = CELL / 2;
+        while x < img.width {
+            let sx = origin_x + x;
+            let sy = origin_y + y;
+            let rect = rects
+                .iter()
+                .copied()
+                .find(|&(rx, ry, rw, rh)| sx >= rx && sx < rx + rw && sy >= ry && sy < ry + rh);
+            if let Some(rect) = rect {
+                out.push(cell_structure_mask(img, x, y, origin_x, origin_y, Some(rect)));
+            } else {
+                out.push(u64::MAX);
+            }
+            x += CELL;
+        }
+        y += CELL;
+    }
+    out
+}
+
+pub fn popup_structure_stats(a: &[u64], b: &[u64]) -> (usize, usize, u32) {
+    if a.len() != b.len() {
+        return (a.len().max(b.len()), a.len().max(b.len()), 64);
+    }
+    let mut changed = 0usize;
+    let mut active = 0usize;
+    let mut max_diff = 0u32;
+    for i in 0..a.len() {
+        if a[i] == u64::MAX || b[i] == u64::MAX {
+            continue;
+        }
+        active += 1;
+        let diff = (a[i] ^ b[i]).count_ones();
+        if diff > max_diff {
+            max_diff = diff;
+        }
+        if diff >= 8 {
+            changed += 1;
+        }
+    }
+    (changed, active, max_diff)
+}
+
+pub fn popup_structure_changed(a: &[u64], b: &[u64]) -> bool {
+    if a.len() != b.len() {
+        return true;
+    }
+    let (changed, active, _) = popup_structure_stats(a, b);
+    if active == 0 {
+        return false;
+    }
+    let threshold = (active / 20).max(2).min(4);
+    changed >= threshold
 }
 
 pub fn structure_change_stats(a: &[u64], b: &[u64]) -> (usize, usize, usize, usize, u32, usize) {

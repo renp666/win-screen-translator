@@ -43,6 +43,8 @@ pub struct OverlayPayload {
     pub fingerprint: Vec<u8>,
     #[serde(skip)]
     pub structure_fingerprint: Vec<u64>,
+    #[serde(skip)]
+    pub popup_fingerprint: Vec<u64>,
 }
 
 pub fn hwnd_from_raw(raw: isize) -> HWND {

@@ -1,17 +1,27 @@
 use crate::util;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+    SAFEARRAY,
+};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationScrollPattern,
-    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition, IUIAutomationElement,
+    IUIAutomationScrollPattern, IUIAutomationStructureChangedEventHandler,
+    IUIAutomationStructureChangedEventHandler_Impl, IUIAutomationValuePattern, StructureChangeType,
+    TreeScope_Descendants, TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
     UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_MenuControlTypeId,
     UIA_PaneControlTypeId, UIA_ScrollPatternId, UIA_ValuePatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetWindowTextW, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW,
+    TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT, WM_APP,
+};
 
 type Rect = (i32, i32, i32, i32);
 
@@ -682,4 +692,144 @@ pub fn ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
         );
     }
     rects
+}
+
+pub const WM_APP_AUTO_TICK: u32 = WM_APP + 3;
+const WM_APP_EVENT_TARGET: u32 = WM_APP + 4;
+
+static MAIN_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static LISTENER_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static EVENT_TARGET: AtomicIsize = AtomicIsize::new(0);
+static POPUP_WATCH: AtomicBool = AtomicBool::new(false);
+static EVENT_POSTED: AtomicBool = AtomicBool::new(false);
+
+pub fn init_event_listener() {
+    MAIN_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    if LISTENER_THREAD_ID.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("uia-events".to_string())
+        .spawn(|| {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            LISTENER_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+            event_listener_loop();
+        });
+    if let Err(e) = spawned {
+        util::log_line(&format!("failed to start UIA event listener: {e}"));
+    }
+}
+
+pub fn set_event_target(raw: isize) {
+    let prev = EVENT_TARGET.swap(raw, Ordering::Relaxed);
+    if prev != raw {
+        let tid = LISTENER_THREAD_ID.load(Ordering::Relaxed);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_APP_EVENT_TARGET, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+pub fn set_popup_watch(on: bool) {
+    POPUP_WATCH.store(on, Ordering::Relaxed);
+}
+
+pub fn clear_event_posted() {
+    EVENT_POSTED.store(false, Ordering::Release);
+}
+
+#[windows::core::implement(IUIAutomationStructureChangedEventHandler)]
+struct StructureHandler;
+
+impl IUIAutomationStructureChangedEventHandler_Impl for StructureHandler_Impl {
+    fn HandleStructureChangedEvent(
+        &self,
+        _sender: windows::core::Ref<'_, IUIAutomationElement>,
+        _changetype: StructureChangeType,
+        _runtimeid: *const SAFEARRAY,
+    ) -> windows::core::Result<()> {
+        if POPUP_WATCH.load(Ordering::Relaxed) && !EVENT_POSTED.swap(true, Ordering::AcqRel) {
+            let tid = MAIN_THREAD_ID.load(Ordering::Relaxed);
+            if tid != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_APP_AUTO_TICK, WPARAM(0), LPARAM(0));
+                }
+            } else {
+                EVENT_POSTED.store(false, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn event_listener_loop() {
+    unsafe {
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(e) => {
+                util::log_line(&format!("UIA event listener CoCreateInstance failed: {e}"));
+                return;
+            }
+        };
+        let handler: IUIAutomationStructureChangedEventHandler = StructureHandler.into();
+        let mut registered_target: isize = 0;
+        let mut registered_root: Option<IUIAutomationElement> = None;
+        let mut last_attempt = Instant::now() - Duration::from_secs(10);
+        let mut msg = MSG::default();
+        loop {
+            let target = EVENT_TARGET.load(Ordering::Relaxed);
+            let retry = target != 0
+                && registered_root.is_none()
+                && last_attempt.elapsed() >= Duration::from_secs(1);
+            if target != registered_target || retry {
+                if let Some(root) = registered_root.take() {
+                    let _ = uia.RemoveStructureChangedEventHandler(&root, &handler);
+                }
+                registered_target = target;
+                last_attempt = Instant::now();
+                if target != 0 {
+                    let hwnd = HWND(target as *mut std::ffi::c_void);
+                    match uia.ElementFromHandle(hwnd) {
+                        Ok(root) => match uia.AddStructureChangedEventHandler(
+                            &root,
+                            TreeScope_Subtree,
+                            None::<&IUIAutomationCacheRequest>,
+                            &handler,
+                        ) {
+                            Ok(()) => {
+                                util::log_line(&format!(
+                                    "UIA event listener registered for target {target:#x}"
+                                ));
+                                registered_root = Some(root);
+                            }
+                            Err(e) => {
+                                util::log_line(&format!(
+                                    "UIA AddStructureChangedEventHandler failed: {e}"
+                                ));
+                            }
+                        },
+                        Err(e) => {
+                            util::log_line(&format!(
+                                "UIA event listener ElementFromHandle failed: {e}"
+                            ));
+                        }
+                    }
+                } else {
+                    util::log_line("UIA event listener unregistered");
+                }
+            }
+            let _ = MsgWaitForMultipleObjects(None, false, 500, QS_ALLINPUT);
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == windows::Win32::UI::WindowsAndMessaging::WM_QUIT {
+                    return;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
 }

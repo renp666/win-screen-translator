@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, PW_RENDERFULLCONTENT,
 };
 
+#[derive(Clone)]
 pub struct Image {
     pub width: i32,
     pub height: i32,

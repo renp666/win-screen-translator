@@ -28,6 +28,7 @@ pub fn run(
     let hwnd = hwnd_from_raw(target_raw);
     let cap = capture::capture_window_client(hwnd)?;
     let (sx, sy) = (cap.x, cap.y);
+    let raw_img = cap.image.clone();
     let mut img = cap.image;
     let (w, h) = (img.width, img.height);
     if w < 16 || h < 16 {
@@ -50,10 +51,11 @@ pub fn run(
     } else {
         Vec::new()
     };
-    let popup_rects = if exclude_ai_output && !ai_rects.is_empty() {
-        uia::popup_rects(hwnd, (sx, sy, w, h), &ai_rects)
-    } else {
+    let popup_rects = uia::popup_rects(hwnd, (sx, sy, w, h), &ai_rects);
+    let popup_fingerprint = if popup_rects.is_empty() {
         Vec::new()
+    } else {
+        auto::structure_fingerprint_in_rects(&raw_img, sx, sy, &popup_rects)
     };
     let ai_exclusions = uia::subtract_rects(&ai_rects, &popup_rects);
     if !popup_rects.is_empty() {
@@ -235,6 +237,7 @@ pub fn run(
         popup_rects,
         fingerprint,
         structure_fingerprint,
+        popup_fingerprint,
     })
 }
 

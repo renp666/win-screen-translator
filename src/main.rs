@@ -21,13 +21,14 @@ mod watchdog;
 
 use anyhow::{anyhow, Result};
 use button::{FloatingButton, UiState};
-use frame_cache::FrameCache;
-use overlay::{hwnd_from_raw, Overlay, OverlayPayload};
+use frame_cache::{popup_rects_close, FrameCache, PopupCache};
+use overlay::{hwnd_from_raw, Overlay, OverlayPayload, Patch};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use translate::Translator;
 use tray::WM_APP_TRAY;
+use uia::WM_APP_AUTO_TICK;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -61,11 +62,14 @@ struct App {
     auto_fingerprint: Option<Vec<u8>>,
     auto_structure_fingerprint: Option<Vec<u64>>,
     frame_cache: FrameCache,
+    popup_cache: PopupCache,
     auto_dirty: bool,
     auto_last_change: Option<Instant>,
     auto_last_poll: Option<Instant>,
     auto_last_translate: Option<Instant>,
     auto_popup_rects: Vec<(i32, i32, i32, i32)>,
+    auto_popup_fingerprint: Option<Vec<u64>>,
+    last_payload: Option<OverlayPayload>,
     overlay_target_rect: Option<(i32, i32, i32, i32)>,
     edit_rects: Vec<(i32, i32, i32, i32)>,
     font_extra_px: i32,
@@ -335,11 +339,14 @@ fn run() -> Result<()> {
         auto_fingerprint: None,
         auto_structure_fingerprint: None,
         frame_cache: FrameCache::new(),
+        popup_cache: PopupCache::new(),
         auto_dirty: false,
         auto_last_change: None,
         auto_last_poll: None,
         auto_last_translate: None,
         auto_popup_rects: Vec::new(),
+        auto_popup_fingerprint: None,
+        last_payload: None,
         overlay_target_rect: None,
         edit_rects: Vec::new(),
         font_extra_px,
@@ -360,9 +367,10 @@ fn run() -> Result<()> {
         app.auto_dirty = true;
         app.auto_last_change = Some(Instant::now());
         if app.target_running {
-            auto_tick(&mut app);
+            auto_tick(&mut app, false);
         }
     }
+    uia::init_event_listener();
 
     let mut msg = MSG::default();
     loop {
@@ -386,12 +394,16 @@ fn run() -> Result<()> {
             }
             WM_APP_READY => handle_ready(&mut app),
             WM_APP_TRAY => handle_tray(&mut app, msg.lParam.0 as u32),
+            WM_APP_AUTO_TICK => {
+                uia::clear_event_posted();
+                auto_tick(&mut app, true);
+            }
             WM_TIMER => {
                 if msg.wParam.0 == TIMER_CHECK {
                     update_last_target(&mut app);
                     check_target_state(&mut app);
                     check_overlay_target(&mut app);
-                    auto_tick(&mut app);
+                    auto_tick(&mut app, false);
                 } else {
                     unsafe {
                         let _ = TranslateMessage(&msg);
@@ -611,19 +623,26 @@ fn set_auto_mode(app: &mut App, on: bool) {
         app.auto_title = None;
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
+        app.auto_popup_rects.clear();
+        app.auto_popup_fingerprint = None;
         app.auto_dirty = true;
         app.auto_last_change = Some(Instant::now());
         app.auto_last_poll = None;
         app.auto_last_translate = None;
         util::log_line("auto mode enabled");
-        auto_tick(app);
+        auto_tick(app, false);
     } else {
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
+        app.auto_popup_rects.clear();
+        app.auto_popup_fingerprint = None;
         app.auto_dirty = false;
         app.overlay.hide();
+        app.last_payload = None;
+        uia::set_event_target(0);
+        uia::set_popup_watch(false);
         util::log_line("auto mode disabled");
     }
 }
@@ -668,18 +687,22 @@ fn check_target_state(app: &mut App) {
         app.auto_title = None;
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
+        app.auto_popup_rects.clear();
+        app.auto_popup_fingerprint = None;
         app.auto_dirty = true;
         app.auto_last_change = Some(now);
         app.auto_last_poll = None;
         app.auto_last_translate = None;
         update_tray_tip(app);
         if app.auto_mode {
-            auto_tick(app);
+            auto_tick(app, false);
         }
     } else {
         util::log_line("target apps exited; hiding overlay and waiting");
         app.overlay.hide();
+        app.last_payload = None;
         app.frame_cache.clear();
+        app.popup_cache.clear();
         app.button.set_visible(false);
         app.edit_rects.clear();
         app.ai_rects.clear();
@@ -688,7 +711,11 @@ fn check_target_state(app: &mut App) {
         app.auto_title = None;
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
+        app.auto_popup_rects.clear();
+        app.auto_popup_fingerprint = None;
         app.auto_dirty = false;
+        uia::set_event_target(0);
+        uia::set_popup_watch(false);
         update_tray_tip(app);
     }
 }
@@ -720,7 +747,9 @@ fn set_follow_capy(app: &mut App, on: bool) {
         app.button.raise();
     }
     app.overlay.hide();
+    app.last_payload = None;
     app.frame_cache.clear();
+    app.popup_cache.clear();
     app.edit_rects.clear();
     app.ai_rects.clear();
     app.special_rects.clear();
@@ -728,14 +757,18 @@ fn set_follow_capy(app: &mut App, on: bool) {
     app.auto_title = None;
     app.auto_fingerprint = None;
     app.auto_structure_fingerprint = None;
+    app.auto_popup_rects.clear();
+    app.auto_popup_fingerprint = None;
     app.auto_dirty = true;
     app.auto_last_change = Some(now);
     app.auto_last_poll = None;
     app.auto_last_translate = None;
+    uia::set_event_target(0);
+    uia::set_popup_watch(false);
     update_tray_tip(app);
     util::log_line(if on { "follow target apps enabled" } else { "follow target apps disabled" });
     if running && app.auto_mode {
-        auto_tick(app);
+        auto_tick(app, false);
     }
 }
 
@@ -746,6 +779,7 @@ fn set_show_button(app: &mut App, on: bool) {
     app.show_button = on;
     config::set_show_button(on);
     app.frame_cache.clear();
+    app.popup_cache.clear();
     let visible = on && app.target_running;
     app.button.set_visible(visible);
     if visible {
@@ -765,7 +799,9 @@ fn set_translate_ai_output(app: &mut App, on: bool) {
     app.translate_ai_output = on;
     config::set_translate_ai_output(on);
     app.frame_cache.clear();
+    app.popup_cache.clear();
     app.overlay.hide();
+    app.last_payload = None;
     app.edit_rects.clear();
     app.ai_rects.clear();
     app.special_rects.clear();
@@ -773,39 +809,47 @@ fn set_translate_ai_output(app: &mut App, on: bool) {
     app.auto_title = None;
     app.auto_fingerprint = None;
     app.auto_structure_fingerprint = None;
+    app.auto_popup_rects.clear();
+    app.auto_popup_fingerprint = None;
     app.auto_dirty = true;
     app.auto_last_change = Some(Instant::now());
     app.auto_last_poll = None;
     app.auto_last_translate = None;
+    uia::set_popup_watch(false);
     util::log_line(if on {
         "AI output translation enabled"
     } else {
         "AI output translation disabled"
     });
     if app.auto_mode {
-        auto_tick(app);
+        auto_tick(app, false);
     }
 }
 
 fn clear_caches(app: &mut App) {
     app.frame_cache.clear();
+    app.popup_cache.clear();
     if let Ok(mut tr) = app.translator.lock() {
         tr.clear_cache();
     }
     app.auto_fingerprint = None;
     app.auto_structure_fingerprint = None;
+    app.auto_popup_rects.clear();
+    app.auto_popup_fingerprint = None;
     app.auto_dirty = true;
     app.auto_last_change = Some(Instant::now());
     app.auto_last_poll = None;
     app.auto_last_translate = None;
     app.overlay.hide();
+    app.last_payload = None;
+    uia::set_popup_watch(false);
     util::log_line("caches cleared from menu");
     if app.auto_mode {
-        auto_tick(app);
+        auto_tick(app, false);
     }
 }
 
-fn auto_tick(app: &mut App) {
+fn auto_tick(app: &mut App, force_poll: bool) {
     if !app.auto_mode || app.button.is_dragging() || (app.follow_capy && !app.target_running) {
         return;
     }
@@ -815,12 +859,16 @@ fn auto_tick(app: &mut App) {
         if app.overlay.visible() {
             app.overlay.hide();
         }
+        app.last_payload = None;
         app.auto_target = None;
         app.auto_title = None;
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
         app.auto_popup_rects.clear();
+        app.auto_popup_fingerprint = None;
         app.auto_dirty = false;
+        uia::set_event_target(0);
+        uia::set_popup_watch(false);
         return;
     }
     let target = fg;
@@ -833,12 +881,16 @@ fn auto_tick(app: &mut App) {
         app.ai_rects.clear();
         app.special_rects.clear();
         app.overlay.hide();
+        app.last_payload = None;
         app.auto_fingerprint = None;
         app.auto_structure_fingerprint = None;
         app.auto_popup_rects.clear();
+        app.auto_popup_fingerprint = None;
         app.auto_dirty = true;
         app.auto_last_change = Some(now);
         app.auto_last_poll = None;
+        uia::set_event_target(target_raw);
+        uia::set_popup_watch(false);
         util::log_line("auto: target window changed");
     } else {
         let title = window_title(target);
@@ -863,40 +915,65 @@ fn auto_tick(app: &mut App) {
     let busy = app.busy.load(Ordering::SeqCst);
     if !busy {
         let poll_ms = if scrolling { 150 } else { 350 };
-        let due = app
-            .auto_last_poll
-            .map(|t| now.duration_since(t).as_millis() >= poll_ms)
-            .unwrap_or(true);
+        let force_due = force_poll
+            && app
+                .auto_last_poll
+                .map(|t| now.duration_since(t).as_millis() >= 60)
+                .unwrap_or(true);
+        let due = force_due
+            || app
+                .auto_last_poll
+                .map(|t| now.duration_since(t).as_millis() >= poll_ms)
+                .unwrap_or(true);
         if due {
             app.auto_last_poll = Some(now);
             if let Ok(cap) = capture::capture_window_client(target) {
                 if cap.image.width >= 16 && cap.image.height >= 16 {
-                    current_rect = Some((cap.x, cap.y, cap.image.width, cap.image.height));
-                    let popup_rects = if app.ai_rects.is_empty() {
+                    let rect = (cap.x, cap.y, cap.image.width, cap.image.height);
+                    current_rect = Some(rect);
+                    let prev_popup_rects = app.auto_popup_rects.clone();
+                    let popup_rects = uia::popup_rects(target, rect, &app.ai_rects);
+                    let popup_fp = if popup_rects.is_empty() {
                         Vec::new()
                     } else {
-                        uia::popup_rects(
-                            target,
-                            (cap.x, cap.y, cap.image.width, cap.image.height),
-                            &app.ai_rects,
-                        )
+                        auto::structure_fingerprint_in_rects(&cap.image, cap.x, cap.y, &popup_rects)
                     };
-                    if popup_rects != app.auto_popup_rects {
+                    let popup_rects_changed = popup_rects != app.auto_popup_rects;
+                    let popup_content_changed = !popup_rects.is_empty()
+                        && app
+                            .auto_popup_fingerprint
+                            .as_ref()
+                            .map(|prev| auto::popup_structure_changed(prev, &popup_fp))
+                            .unwrap_or(true);
+                    let popup_changed = popup_rects_changed || popup_content_changed;
+                    if popup_changed {
                         let popup_active = !popup_rects.is_empty();
                         app.auto_popup_rects = popup_rects.clone();
+                        app.auto_popup_fingerprint = if popup_active {
+                            Some(popup_fp.clone())
+                        } else {
+                            None
+                        };
                         app.auto_dirty = true;
                         app.auto_last_change = Some(now);
-                        if popup_active {
+                        if popup_rects_changed && popup_active {
                             util::log_line(&format!(
                                 "auto: popup detected ({:?}); included in fingerprint; overlay kept",
                                 popup_rects
                             ));
-                        } else {
+                        } else if popup_rects_changed {
                             util::log_line(
                                 "auto: popup closed; AI output exclusion restored; overlay kept",
                             );
+                        } else {
+                            util::log_line("auto: popup content changed; overlay kept");
                         }
+                    } else if popup_rects.is_empty() {
+                        app.auto_popup_fingerprint = None;
+                    } else {
+                        app.auto_popup_fingerprint = Some(popup_fp.clone());
                     }
+                    uia::set_popup_watch(!popup_rects.is_empty());
                     let ai_exclusions = uia::subtract_rects(&app.ai_rects, &popup_rects);
                     let mut img = cap.image;
                     let mut exclusions: Vec<(i32, i32, i32, i32)> = if app.button.is_visible() {
@@ -915,17 +992,32 @@ fn auto_tick(app: &mut App) {
                     let mut struct_exclusions = exclusions.clone();
                     struct_exclusions.extend_from_slice(&cap.popups);
                     let sfp = auto::structure_fingerprint(&img, cap.x, cap.y, &struct_exclusions);
+                    let mut page_exclusions = exclusions.clone();
+                    page_exclusions.extend_from_slice(&prev_popup_rects);
+                    page_exclusions.extend_from_slice(&popup_rects);
+                    page_exclusions.extend_from_slice(&cap.popups);
+                    let page_fp = if prev_popup_rects.is_empty() && popup_rects.is_empty() {
+                        fp.clone()
+                    } else {
+                        auto::frame_fingerprint(&img, cap.x, cap.y, &page_exclusions)
+                    };
+                    let page_sfp = if prev_popup_rects.is_empty() && popup_rects.is_empty() {
+                        sfp.clone()
+                    } else {
+                        auto::structure_fingerprint(&img, cap.x, cap.y, &page_exclusions)
+                    };
                     let color_ratio = app
                         .auto_fingerprint
                         .as_ref()
-                        .map(|prev| auto::fingerprint_change_ratio(prev, &fp))
+                        .map(|prev| auto::fingerprint_change_ratio(prev, &page_fp))
                         .unwrap_or(0.0);
                     let structure_changed = app
                         .auto_structure_fingerprint
                         .as_ref()
-                        .map(|prev| auto::structure_changed(prev, &sfp))
+                        .map(|prev| auto::structure_changed(prev, &page_sfp))
                         .unwrap_or(false);
-                    if structure_changed || color_ratio >= 0.12 {
+                    let page_changed = structure_changed || color_ratio >= 0.12;
+                    if page_changed {
                         app.auto_last_change = Some(now);
                         app.auto_dirty = true;
                         if scrolling {
@@ -939,7 +1031,7 @@ fn auto_tick(app: &mut App) {
                             let (c3, c4, c5, c6, max_diff, cells) = app
                                 .auto_structure_fingerprint
                                 .as_ref()
-                                .map(|prev| auto::structure_change_stats(prev, &sfp))
+                                .map(|prev| auto::structure_change_stats(prev, &page_sfp))
                                 .unwrap_or((0, 0, 0, 0, 0, 0));
                             util::log_line(&format!(
                                 "auto: page content changed (cells {c3}/{c4}/{c5}/{c6} of {cells}, max diff {max_diff}); overlay kept"
@@ -948,6 +1040,19 @@ fn auto_tick(app: &mut App) {
                     }
                     app.auto_fingerprint = Some(fp);
                     app.auto_structure_fingerprint = Some(sfp);
+                    if popup_changed {
+                        handle_popup_change(
+                            app,
+                            target,
+                            target_raw,
+                            rect,
+                            &prev_popup_rects,
+                            &popup_rects,
+                            &popup_fp,
+                            page_changed,
+                            now,
+                        );
+                    }
                 }
             }
         }
@@ -998,8 +1103,14 @@ fn auto_tick(app: &mut App) {
                     app.ai_rects = payload.ai_rects.clone();
                     app.special_rects = payload.special_rects.clone();
                     app.auto_popup_rects = payload.popup_rects.clone();
+                    app.auto_popup_fingerprint = if payload.popup_rects.is_empty() {
+                        None
+                    } else {
+                        Some(payload.popup_fingerprint.clone())
+                    };
                     if payload.patches.is_empty() {
                         app.overlay.hide();
+                        app.last_payload = None;
                         util::log_line("auto: cache hit (0 patches); overlay hidden");
                         cache_hit = true;
                     } else {
@@ -1008,6 +1119,7 @@ fn auto_tick(app: &mut App) {
                                 app.overlay_target_rect =
                                     capture::client_rect_on_screen(target).ok();
                                 app.button.raise();
+                                app.last_payload = Some(payload.clone());
                                 util::log_line(&format!(
                                     "auto: cache hit ({} patches); overlay reused",
                                     payload.patches.len()
@@ -1016,6 +1128,7 @@ fn auto_tick(app: &mut App) {
                             }
                             Err(e) => {
                                 app.overlay.hide();
+                                app.last_payload = None;
                                 util::log_line(&format!(
                                     "failed to show cached overlay: {e:#}"
                                 ));
@@ -1042,6 +1155,162 @@ fn auto_tick(app: &mut App) {
     }
 }
 
+fn patch_in_rects(
+    payload: &OverlayPayload,
+    patch: &Patch,
+    rects: &[(i32, i32, i32, i32)],
+) -> bool {
+    let cx = payload.screen_x + patch.x + patch.w / 2;
+    let cy = payload.screen_y + patch.y + patch.h / 2;
+    rects
+        .iter()
+        .any(|&(rx, ry, rw, rh)| cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh)
+}
+
+fn strip_popup_patches(
+    app: &mut App,
+    old_popup_rects: &[(i32, i32, i32, i32)],
+    new_popup_rects: &[(i32, i32, i32, i32)],
+) -> bool {
+    if !app.overlay.visible() {
+        return false;
+    }
+    let Some(current) = app.last_payload.clone() else {
+        return false;
+    };
+    let mut rects = old_popup_rects.to_vec();
+    rects.extend_from_slice(new_popup_rects);
+    if rects.is_empty() {
+        return false;
+    }
+    let before = current.patches.len();
+    let mut cleaned = current.clone();
+    cleaned
+        .patches
+        .retain(|p| !patch_in_rects(&current, p, &rects));
+    if cleaned.patches.len() == before {
+        return false;
+    }
+    cleaned.popup_rects = new_popup_rects.to_vec();
+    if cleaned.patches.is_empty() {
+        app.overlay.hide();
+        app.last_payload = None;
+        util::log_line("auto: stale popup patches removed; overlay hidden");
+        return true;
+    }
+    match app.overlay.show(&cleaned) {
+        Ok(()) => {
+            util::log_line(&format!(
+                "auto: stale popup patches removed ({} patches kept)",
+                cleaned.patches.len()
+            ));
+            app.last_payload = Some(cleaned);
+            true
+        }
+        Err(e) => {
+            app.overlay.hide();
+            app.last_payload = None;
+            util::log_line(&format!(
+                "failed to update overlay after popup change: {e:#}"
+            ));
+            false
+        }
+    }
+}
+
+fn handle_popup_change(
+    app: &mut App,
+    target: HWND,
+    target_raw: isize,
+    rect: (i32, i32, i32, i32),
+    prev_popup_rects: &[(i32, i32, i32, i32)],
+    popup_rects: &[(i32, i32, i32, i32)],
+    popup_fp: &[u64],
+    page_changed: bool,
+    now: Instant,
+) {
+    if !popup_rects.is_empty() {
+        let title = app.auto_title.clone().unwrap_or_default();
+        if let Some(cached) = app
+            .popup_cache
+            .get(target_raw, rect, &title, popup_rects, popup_fp)
+        {
+            let current_matches = app.overlay.visible()
+                && app
+                    .last_payload
+                    .as_ref()
+                    .map(|p| {
+                        p.target_hwnd == target_raw
+                            && (p.screen_x, p.screen_y, p.width, p.height) == rect
+                    })
+                    .unwrap_or(false);
+            let cached_popup_patches: Vec<Patch> = cached
+                .patches
+                .iter()
+                .filter(|p| patch_in_rects(&cached, p, popup_rects))
+                .cloned()
+                .collect();
+            let mut merged = cached.clone();
+            merged.target_hwnd = target_raw;
+            merged.screen_x = rect.0;
+            merged.screen_y = rect.1;
+            merged.width = rect.2;
+            merged.height = rect.3;
+            merged.popup_rects = popup_rects.to_vec();
+            merged.popup_fingerprint = popup_fp.to_vec();
+            if current_matches {
+                let current = app.last_payload.as_ref().unwrap();
+                let mut patches: Vec<Patch> = current
+                    .patches
+                    .iter()
+                    .filter(|p| {
+                        !patch_in_rects(current, p, prev_popup_rects)
+                            && !patch_in_rects(current, p, popup_rects)
+                    })
+                    .cloned()
+                    .collect();
+                patches.extend(cached_popup_patches.iter().cloned());
+                merged.patches = patches;
+            } else {
+                merged.patches = cached_popup_patches.clone();
+            }
+            if merged.patches.is_empty() {
+                app.overlay.hide();
+                app.last_payload = None;
+                app.auto_dirty = page_changed || !current_matches;
+                app.auto_last_change = Some(now);
+                util::log_line("auto: popup cache hit (0 patches); overlay hidden");
+                return;
+            }
+            match app.overlay.show(&merged) {
+                Ok(()) => {
+                    app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
+                    app.button.raise();
+                    app.last_payload = Some(merged.clone());
+                    app.auto_dirty = page_changed || !current_matches;
+                    app.auto_last_change = Some(now);
+                    util::log_line(&format!(
+                        "auto: popup cache hit ({} patches, {} popup patches); overlay reused",
+                        merged.patches.len(),
+                        cached_popup_patches.len()
+                    ));
+                }
+                Err(e) => {
+                    app.overlay.hide();
+                    app.last_payload = None;
+                    util::log_line(&format!("failed to show cached popup overlay: {e:#}"));
+                }
+            }
+            return;
+        }
+        util::log_line(&format!(
+            "auto: popup cache miss (entries={})",
+            app.popup_cache.len()
+        ));
+    }
+    strip_popup_patches(app, prev_popup_rects, popup_rects);
+}
+
 fn handle_button_message(app: &mut App, msg: &MSG) {
     match msg.message {
         WM_LBUTTONDOWN => app.button.begin_drag(),
@@ -1057,6 +1326,8 @@ fn handle_button_message(app: &mut App, msg: &MSG) {
                 if app.auto_mode {
                     app.auto_fingerprint = None;
                     app.auto_structure_fingerprint = None;
+                    app.auto_popup_rects.clear();
+                    app.auto_popup_fingerprint = None;
                     app.auto_dirty = false;
                     app.auto_last_change = Some(Instant::now());
                 }
@@ -1084,6 +1355,7 @@ fn handle_menu_command(app: &mut App, cmd: Option<tray::TrayCommand>) {
         Some(tray::TrayCommand::Translate) => manual_translate(app),
         Some(tray::TrayCommand::Hide) => {
             app.overlay.hide();
+            app.last_payload = None;
             util::log_line("overlay hidden from menu");
         }
         Some(tray::TrayCommand::ToggleAuto) => toggle_auto_mode(app),
@@ -1146,7 +1418,7 @@ fn handle_ready(app: &mut App) {
         return;
     }
     match outcome.result {
-        Ok(payload) => {
+        Ok(mut payload) => {
             let target = hwnd_from_raw(outcome.target);
             let fg = unsafe { GetForegroundWindow() };
             let target_active = fg == target || fg == app.overlay.hwnd() || fg == app.button.hwnd();
@@ -1164,7 +1436,12 @@ fn handle_ready(app: &mut App) {
             app.ai_rects = payload.ai_rects.clone();
             app.special_rects = payload.special_rects.clone();
             app.auto_popup_rects = payload.popup_rects.clone();
-            if app.auto_mode && !check_auto_stability(app, &payload) {
+            app.auto_popup_fingerprint = if payload.popup_rects.is_empty() {
+                None
+            } else {
+                Some(payload.popup_fingerprint.clone())
+            };
+            if app.auto_mode && !check_auto_stability(app, &mut payload) {
                 app.auto_dirty = true;
                 app.auto_last_change = Some(Instant::now());
                 return;
@@ -1175,7 +1452,7 @@ fn handle_ready(app: &mut App) {
             app.frame_cache.put(
                 payload.target_hwnd,
                 cache_rect,
-                cache_title,
+                cache_title.clone(),
                 payload.popup_rects.clone(),
                 payload.structure_fingerprint.clone(),
                 payload.clone(),
@@ -1184,19 +1461,36 @@ fn handle_ready(app: &mut App) {
                 "frame cache: stored ({} entries)",
                 app.frame_cache.len()
             ));
+            if !payload.popup_rects.is_empty() && !payload.popup_fingerprint.is_empty() {
+                app.popup_cache.put(
+                    payload.target_hwnd,
+                    cache_rect,
+                    cache_title,
+                    payload.popup_rects.clone(),
+                    payload.popup_fingerprint.clone(),
+                    payload.clone(),
+                );
+                util::log_line(&format!(
+                    "popup cache: stored ({} entries)",
+                    app.popup_cache.len()
+                ));
+            }
             if payload.patches.is_empty() {
                 util::log_line("no translatable text found; overlay not shown");
                 app.overlay.hide();
+                app.last_payload = None;
                 return;
             }
             match app.overlay.show(&payload) {
                 Ok(()) => {
                     app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
                     app.button.raise();
+                    app.last_payload = Some(payload.clone());
                     util::log_line(&format!("overlay shown with {} patches", payload.patches.len()));
                 }
                 Err(e) => {
                     app.overlay.hide();
+                    app.last_payload = None;
                     util::log_line(&format!("failed to show overlay: {e:#}"));
                 }
             }
@@ -1211,23 +1505,30 @@ fn handle_ready(app: &mut App) {
     }
 }
 
-fn current_auto_fingerprints(
-    app: &App,
-    payload: &OverlayPayload,
-) -> Option<(Vec<u8>, Vec<u64>, Vec<(i32, i32, i32, i32)>)> {
+struct AutoFingerprints {
+    full_fp: Vec<u8>,
+    full_sfp: Vec<u64>,
+    page_fp: Vec<u8>,
+    page_sfp: Vec<u64>,
+    popup_rects: Vec<(i32, i32, i32, i32)>,
+    popup_fp: Vec<u64>,
+}
+
+fn current_auto_fingerprints(app: &App, payload: &OverlayPayload) -> Option<AutoFingerprints> {
     let target = hwnd_from_raw(payload.target_hwnd);
     capture::capture_window_client(target).ok().and_then(|cap| {
         if cap.image.width < 16 || cap.image.height < 16 {
             return None;
         }
-        let popup_rects = if payload.ai_rects.is_empty() {
+        let popup_rects = uia::popup_rects(
+            target,
+            (cap.x, cap.y, cap.image.width, cap.image.height),
+            &payload.ai_rects,
+        );
+        let popup_fp = if popup_rects.is_empty() {
             Vec::new()
         } else {
-            uia::popup_rects(
-                target,
-                (cap.x, cap.y, cap.image.width, cap.image.height),
-                &payload.ai_rects,
-            )
+            auto::structure_fingerprint_in_rects(&cap.image, cap.x, cap.y, &popup_rects)
         };
         let ai_exclusions = uia::subtract_rects(&payload.ai_rects, &popup_rects);
         let mut img = cap.image;
@@ -1245,38 +1546,74 @@ fn current_auto_fingerprints(
             }
         }
         auto::mask_rects(&mut img, cap.x, cap.y, &exclusions);
-        let fp = auto::frame_fingerprint(&img, cap.x, cap.y, &exclusions);
+        let full_fp = auto::frame_fingerprint(&img, cap.x, cap.y, &exclusions);
         let mut struct_exclusions = exclusions.clone();
         struct_exclusions.extend_from_slice(&cap.popups);
-        Some((
-            fp,
-            auto::structure_fingerprint(&img, cap.x, cap.y, &struct_exclusions),
+        let full_sfp = auto::structure_fingerprint(&img, cap.x, cap.y, &struct_exclusions);
+        let mut page_exclusions = exclusions.clone();
+        page_exclusions.extend_from_slice(&payload.popup_rects);
+        page_exclusions.extend_from_slice(&popup_rects);
+        page_exclusions.extend_from_slice(&cap.popups);
+        let (page_fp, page_sfp) = if payload.popup_rects.is_empty() && popup_rects.is_empty() {
+            (full_fp.clone(), full_sfp.clone())
+        } else {
+            (
+                auto::frame_fingerprint(&img, cap.x, cap.y, &page_exclusions),
+                auto::structure_fingerprint(&img, cap.x, cap.y, &page_exclusions),
+            )
+        };
+        Some(AutoFingerprints {
+            full_fp,
+            full_sfp,
+            page_fp,
+            page_sfp,
             popup_rects,
-        ))
+            popup_fp,
+        })
     })
 }
 
-fn check_auto_stability(app: &mut App, payload: &OverlayPayload) -> bool {
+fn check_auto_stability(app: &mut App, payload: &mut OverlayPayload) -> bool {
     let current = current_auto_fingerprints(app, payload);
     app.auto_last_change = Some(Instant::now());
-    if let Some((cur_fp, cur_sfp, cur_popup_rects)) = current {
-        if cur_popup_rects != payload.popup_rects {
+    if let Some(cur) = current {
+        if !popup_rects_close(&cur.popup_rects, &payload.popup_rects) {
             util::log_line("auto: popup state changed during translation; result discarded");
             app.auto_dirty = true;
             return false;
         }
-        let structure_changed = auto::structure_changed(&payload.structure_fingerprint, &cur_sfp);
-        let color_ratio = auto::fingerprint_change_ratio(&payload.fingerprint, &cur_fp);
+        let popup_changed = !cur.popup_rects.is_empty()
+            && !payload.popup_fingerprint.is_empty()
+            && auto::popup_structure_changed(&payload.popup_fingerprint, &cur.popup_fp);
+        if popup_changed {
+            let (changed, active, max_diff) =
+                auto::popup_structure_stats(&payload.popup_fingerprint, &cur.popup_fp);
+            util::log_line(&format!(
+                "auto: popup content changed during translation (changed {changed} of {active}, max diff {max_diff}); result discarded, will retranslate"
+            ));
+            app.auto_dirty = true;
+            return false;
+        }
+        let structure_changed = auto::structure_changed(&payload.structure_fingerprint, &cur.page_sfp);
+        let color_ratio = auto::fingerprint_change_ratio(&payload.fingerprint, &cur.page_fp);
         let stats = if structure_changed {
             Some(auto::structure_change_stats(
                 &payload.structure_fingerprint,
-                &cur_sfp,
+                &cur.page_sfp,
             ))
         } else {
             None
         };
-        app.auto_fingerprint = Some(cur_fp);
-        app.auto_structure_fingerprint = Some(cur_sfp);
+        app.auto_fingerprint = Some(cur.full_fp);
+        app.auto_structure_fingerprint = Some(cur.full_sfp);
+        app.auto_popup_rects = cur.popup_rects.clone();
+        app.auto_popup_fingerprint = if cur.popup_rects.is_empty() {
+            None
+        } else {
+            Some(cur.popup_fp.clone())
+        };
+        payload.popup_rects = cur.popup_rects;
+        payload.popup_fingerprint = cur.popup_fp;
         let changed = structure_changed || color_ratio >= 0.12;
         app.auto_dirty = changed;
         if let Some((c4, c6, c8, c10, max_diff, cells)) = stats {
@@ -1315,10 +1652,15 @@ fn check_overlay_target(app: &mut App) {
     if let (Some(rect), Ok(current)) = (app.overlay_target_rect, capture::client_rect_on_screen(target)) {
         if current != rect {
             app.overlay.hide();
+            app.last_payload = None;
             app.frame_cache.clear();
+            app.popup_cache.clear();
             app.edit_rects.clear();
             app.ai_rects.clear();
             app.special_rects.clear();
+            app.auto_popup_rects.clear();
+            app.auto_popup_fingerprint = None;
+            uia::set_popup_watch(false);
             util::log_line("overlay hidden: target window geometry changed");
         }
     }
