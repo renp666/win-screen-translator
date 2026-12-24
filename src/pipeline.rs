@@ -50,6 +50,19 @@ pub fn run(
     } else {
         Vec::new()
     };
+    let popup_rects = if exclude_ai_output && !ai_rects.is_empty() {
+        uia::popup_rects(hwnd, (sx, sy, w, h))
+    } else {
+        Vec::new()
+    };
+    let ai_exclusions = uia::subtract_rects(&ai_rects, &popup_rects);
+    if !popup_rects.is_empty() {
+        util::log_line(&format!(
+            "UIA popup regions: {} ({:?})",
+            popup_rects.len(),
+            popup_rects
+        ));
+    }
     let special_rects = if filter_code_regions {
         uia::special_rects(hwnd, (sx, sy, w, h))
     } else {
@@ -85,7 +98,7 @@ pub fn run(
             let lcy = sy + l.y + l.h / 2;
             edit_rects
                 .iter()
-                .chain(ai_rects.iter())
+                .chain(ai_exclusions.iter())
                 .chain(special_rects.iter())
                 .any(|&(rx, ry, rw, rh)| lcx >= rx && lcx < rx + rw && lcy >= ry && lcy < ry + rh)
         })
@@ -190,7 +203,7 @@ pub fn run(
 
     let mut fp_exclude: Vec<(i32, i32, i32, i32)> = exclude_screen_rects.to_vec();
     fp_exclude.extend_from_slice(&edit_rects);
-    fp_exclude.extend_from_slice(&ai_rects);
+    fp_exclude.extend_from_slice(&ai_exclusions);
     fp_exclude.extend_from_slice(&special_rects);
     if !cap.printwindow {
         for p in &patches {
@@ -219,6 +232,7 @@ pub fn run(
         edit_rects,
         ai_rects,
         special_rects,
+        popup_rects,
         fingerprint,
         structure_fingerprint,
     })

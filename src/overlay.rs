@@ -38,6 +38,8 @@ pub struct OverlayPayload {
     #[serde(default)]
     pub special_rects: Vec<(i32, i32, i32, i32)>,
     #[serde(skip)]
+    pub popup_rects: Vec<(i32, i32, i32, i32)>,
+    #[serde(skip)]
     pub fingerprint: Vec<u8>,
     #[serde(skip)]
     pub structure_fingerprint: Vec<u64>,

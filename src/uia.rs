@@ -8,7 +8,7 @@ use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationScrollPattern,
     TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_PaneControlTypeId, UIA_ScrollPatternId,
+    UIA_GroupControlTypeId, UIA_ListControlTypeId, UIA_PaneControlTypeId, UIA_ScrollPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
@@ -231,6 +231,122 @@ fn compute_ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
         }
         rects
     }
+}
+
+fn is_popup_class(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower.contains("bg-popover")
+        && (lower.contains("shadow-overlay") || lower.contains("max-h-(--menu-cap)"))
+}
+
+pub fn popup_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(_) => return Vec::new(),
+        };
+        let root = match uia.ElementFromHandle(hwnd) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        let cond = match control_type_condition(&uia, UIA_ListControlTypeId.0) {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
+        let arr = match root.FindAll(TreeScope_Descendants, &cond) {
+            Ok(a) => a,
+            Err(_) => return Vec::new(),
+        };
+        let (wx, wy, ww, wh) = window_rect;
+        if ww <= 0 || wh <= 0 {
+            return Vec::new();
+        }
+        let window_area = ww as i64 * wh as i64;
+        let max_w = ww * 3 / 4;
+        let max_h = wh * 4 / 5;
+        let len = arr.Length().unwrap_or(0);
+        let mut rects: Vec<Rect> = Vec::new();
+        for i in 0..len {
+            let Ok(el) = arr.GetElement(i) else {
+                continue;
+            };
+            if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let class = el.CurrentClassName().map(|b| b.to_string()).unwrap_or_default();
+            if !is_popup_class(&class) {
+                continue;
+            }
+            let Ok(r) = el.CurrentBoundingRectangle() else {
+                continue;
+            };
+            let x = r.left;
+            let y = r.top;
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            if w < 80 || h < 40 || w > max_w || h > max_h {
+                continue;
+            }
+            if w as i64 * h as i64 > window_area / 2 {
+                continue;
+            }
+            let ix1 = (x - 6).max(wx);
+            let iy1 = (y - 6).max(wy);
+            let ix2 = (x + w + 6).min(wx + ww);
+            let iy2 = (y + h + 6).min(wy + wh);
+            if ix2 <= ix1 || iy2 <= iy1 {
+                continue;
+            }
+            rects.push((ix1, iy1, ix2 - ix1, iy2 - iy1));
+        }
+        rects.sort_by_key(|r| -(r.2 as i64 * r.3 as i64));
+        rects.dedup();
+        rects.truncate(4);
+        rects
+    }
+}
+
+fn subtract_rect(outer: Rect, cut: Rect) -> Vec<Rect> {
+    let (ox, oy, ow, oh) = outer;
+    let (cx, cy, cw, ch) = cut;
+    let ox2 = ox + ow;
+    let oy2 = oy + oh;
+    let cx2 = cx + cw;
+    let cy2 = cy + ch;
+    let ix1 = ox.max(cx);
+    let iy1 = oy.max(cy);
+    let ix2 = ox2.min(cx2);
+    let iy2 = oy2.min(cy2);
+    if ix2 <= ix1 || iy2 <= iy1 {
+        return vec![outer];
+    }
+    let mut out = Vec::new();
+    if iy1 > oy {
+        out.push((ox, oy, ow, iy1 - oy));
+    }
+    if iy2 < oy2 {
+        out.push((ox, iy2, ow, oy2 - iy2));
+    }
+    if ix1 > ox {
+        out.push((ox, iy1, ix1 - ox, iy2 - iy1));
+    }
+    if ix2 < ox2 {
+        out.push((ix2, iy1, ox2 - ix2, iy2 - iy1));
+    }
+    out
+}
+
+pub fn subtract_rects(rects: &[Rect], cuts: &[Rect]) -> Vec<Rect> {
+    let mut current: Vec<Rect> = rects.to_vec();
+    for &cut in cuts {
+        let mut next = Vec::new();
+        for &rect in &current {
+            next.extend(subtract_rect(rect, cut));
+        }
+        current = next;
+    }
+    current
 }
 
 #[derive(Clone)]
