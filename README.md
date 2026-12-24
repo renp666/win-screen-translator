@@ -60,6 +60,13 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 - **多显示器、混合 DPI**：代码使用 Per-Monitor V2 DPI 感知，但未在所有多屏/混合 DPI 组合上完整测试。
 - 仅作用于当前**前台顶层窗口**的客户区及同进程弹窗；不覆盖任务栏、开始菜单、其他显示器上的非前台窗口。
 
+## 0.2.6 升级亮点
+
+1. **Capy 设置页右侧主内容区正常翻译**：AI 输出区域识别缓存加入窗口标题；从聊天页切到设置页（标题变化）时立即重新识别，不再复用聊天页的 AI 输出排除区域，设置页右侧设置项不再被跳过或长时间不翻译。
+2. **修复中英文同时存在/旧译文残留**：缓存命中时始终重新渲染缓存浮层，不再因为浮层已可见就保留上一页的旧译文；从设置页返回聊天页、或切回已缓存页面时会立即替换为当前页面的译文。
+3. **在线机翻回退更快**：Google Translate 超时进一步缩短（约 3.4 秒），不可用时更快回退 MyMemory，减少设置页右侧长句首次翻译等待。
+4. **版本号**：按递增规则从 0.2.5 升到 0.2.6，未跳到 2.0。
+
 ## 0.2.5 升级亮点
 
 1. **滚动时不再反复切换中英文**：滚动期间先捕获并比较画面指纹，只有内容真正变化时才隐藏旧浮层；在页面顶部/底部或滚轮未改变内容时，浮层保持显示，不再出现「隐藏→缓存命中→重新显示」的反复闪烁。
@@ -111,7 +118,7 @@ Windows 系统级“外挂翻译”小工具：对当前前台窗口（浏览器
 
 ### 直接运行（推荐）
 
-1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.5) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
+1. 下载仓库里的 [`dist/win-screen-translator.exe`](dist/win-screen-translator.exe)，或从 [Releases](https://github.com/renp666/win-screen-translator/releases/tag/v0.2.6) 下载 `win-screen-translator.exe`（Windows 10/11 x64，单个 exe，无需安装）。
 2. 双击运行。第一次启动会弹出一次使用说明，点「确定」即可；之后程序在后台运行，不显示主窗口，托盘区会有图标。
 3. 屏幕右下角会出现常驻浮窗按钮「自动翻译 关」，点击即可开启自动翻译；右键按钮或托盘图标可打开菜单。
 4. 默认开启「随目标应用启动」：程序会写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WinScreenTranslator`，值为 `"<exe>" --watch`），登录后由守护进程等待目标应用。可在右键菜单中取消。

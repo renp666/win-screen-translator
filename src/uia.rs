@@ -10,6 +10,7 @@ use windows::Win32::UI::Accessibility::{
     TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     UIA_GroupControlTypeId, UIA_PaneControlTypeId, UIA_ScrollPatternId,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
 
 type Rect = (i32, i32, i32, i32);
 
@@ -235,8 +236,19 @@ fn compute_ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
 #[derive(Clone)]
 struct AiCacheEntry {
     window_rect: Rect,
+    title: String,
     rects: Vec<Rect>,
     at: Instant,
+}
+
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if len <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..len as usize])
+    }
 }
 
 static AI_CACHE: OnceLock<Mutex<HashMap<isize, AiCacheEntry>>> = OnceLock::new();
@@ -467,10 +479,14 @@ pub fn special_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
 
 pub fn ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
     let key = hwnd.0 as isize;
+    let title = window_title(hwnd);
     let cache = AI_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(map) = cache.lock() {
         if let Some(entry) = map.get(&key) {
-            if entry.window_rect == window_rect && entry.at.elapsed() < Duration::from_secs(3) {
+            if entry.window_rect == window_rect
+                && entry.title == title
+                && entry.at.elapsed() < Duration::from_secs(3)
+            {
                 return entry.rects.clone();
             }
         }
@@ -488,6 +504,7 @@ pub fn ai_output_rects(hwnd: HWND, window_rect: Rect) -> Vec<Rect> {
             key,
             AiCacheEntry {
                 window_rect,
+                title,
                 rects: rects.clone(),
                 at: Instant::now(),
             },

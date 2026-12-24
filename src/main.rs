@@ -965,34 +965,22 @@ fn auto_tick(app: &mut App) {
                         util::log_line("auto: cache hit (0 patches); overlay hidden");
                         cache_hit = true;
                     } else {
-                        let already_visible =
-                            app.overlay.visible() && app.overlay.target() == Some(target_raw);
-                        if already_visible {
-                            app.button.raise();
-                            app.overlay_target_rect = capture::client_rect_on_screen(target).ok();
-                            util::log_line(&format!(
-                                "auto: cache hit ({} patches); overlay kept",
-                                payload.patches.len()
-                            ));
-                            cache_hit = true;
-                        } else {
-                            match app.overlay.show(&payload) {
-                                Ok(()) => {
-                                    app.overlay_target_rect =
-                                        capture::client_rect_on_screen(target).ok();
-                                    app.button.raise();
-                                    util::log_line(&format!(
-                                        "auto: cache hit ({} patches); overlay reused",
-                                        payload.patches.len()
-                                    ));
-                                    cache_hit = true;
-                                }
-                                Err(e) => {
-                                    app.overlay.hide();
-                                    util::log_line(&format!(
-                                        "failed to show cached overlay: {e:#}"
-                                    ));
-                                }
+                        match app.overlay.show(&payload) {
+                            Ok(()) => {
+                                app.overlay_target_rect =
+                                    capture::client_rect_on_screen(target).ok();
+                                app.button.raise();
+                                util::log_line(&format!(
+                                    "auto: cache hit ({} patches); overlay reused",
+                                    payload.patches.len()
+                                ));
+                                cache_hit = true;
+                            }
+                            Err(e) => {
+                                app.overlay.hide();
+                                util::log_line(&format!(
+                                    "failed to show cached overlay: {e:#}"
+                                ));
                             }
                         }
                     }

@@ -580,7 +580,7 @@ fn http_get(host: &str, path: &str) -> Result<(u32, Vec<u8>)> {
             return Err(anyhow!("WinHttpOpen failed"));
         }
         let (resolve_ms, connect_ms, send_ms, receive_ms) = if host.contains("google") {
-            (1500, 2000, 2000, 2500)
+            (800, 1000, 1000, 1500)
         } else {
             (2500, 3000, 3000, 5000)
         };
